@@ -716,17 +716,39 @@ def colour_images(product: Dict[str, Any]) -> List[tuple]:
     colour, and sizes have none -- so colours are identified without
     guessing at attribute names, which are whatever the merchant typed.
     """
+    try:
+        return _variant_colour_images(product)
+    except (AttributeError, KeyError, TypeError) as exc:
+        logger.warning("[INDEX] %s: ignoring invalid colour metadata: %s", _product_sku(product), exc)
+        return []
+
+
+def _variant_colour_images(product: Dict[str, Any]) -> List[tuple]:
     data = product.get("configurable_data") or {}
     attributes = data.get("attributes") or {}
     matrix = data.get("variant_matrix") or []
     if not matrix:
         return []
 
+    if isinstance(attributes, list):
+        attributes = {attribute["code"]: attribute for attribute in attributes}
+
     option_label = {
         (code, o.get("id")): str(o.get("label") or "")
         for code, a in attributes.items()
         for o in (a.get("options") or [])
     }
+
+    # Some catalogues send just the selected IDs. Match them to their
+    # attribute definitions even when the variant lists them in another order.
+    variants_by_code = []
+    for variant in matrix:
+        selected = variant.get("attributes")
+        if isinstance(selected, list):
+            ids = set(selected)
+            selected = {code: option_id for code, option_id in option_label if option_id in ids}
+            variant = dict(variant, attributes=selected)
+        variants_by_code.append(variant)
 
     out = []
     for code, attribute in attributes.items():
@@ -736,7 +758,7 @@ def colour_images(product: Dict[str, Any]) -> List[tuple]:
 
         for option in options:
             option_id = option.get("id")
-            variants = [v for v in matrix
+            variants = [v for v in variants_by_code
                         if (v.get("attributes") or {}).get(code) == option_id]
             if not variants:
                 continue

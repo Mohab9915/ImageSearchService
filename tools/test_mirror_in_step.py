@@ -28,6 +28,7 @@ PINNED = [
     "_product_sku",
     "product_images",
     "colour_images",
+    "_variant_colour_images",
     "_extract_price",
     "_extract_stock",
     "translated",
