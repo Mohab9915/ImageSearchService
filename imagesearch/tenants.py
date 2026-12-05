@@ -46,7 +46,7 @@ def _get_engine():
     return _engine
 
 
-def lookup(ai_tenant_id: str) -> Optional[Tenant]:
+def lookup(ai_tenant_id: str, *, strict: bool = False) -> Optional[Tenant]:
     """The tenant row, or None if there is no database or no such tenant."""
     engine = _get_engine()
     if engine is None or not ai_tenant_id:
@@ -63,6 +63,8 @@ def lookup(ai_tenant_id: str) -> Optional[Tenant]:
                 {"t": str(ai_tenant_id)},
             ).fetchone()
     except Exception as e:
+        if strict:
+            raise RuntimeError("Could not look up the search tenant") from e
         logger.error("[TENANTS] Lookup of %s failed: %s", ai_tenant_id, e)
         return None
 

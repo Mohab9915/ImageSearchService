@@ -39,6 +39,7 @@ TEXT_MODEL = "intfloat/multilingual-e5-small"
 TEXT_MODEL_REVISION = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
 TEXT_VECTOR_SIZE = 384
 TEXT_MIN_SIMILARITY = float(os.environ.get("TEXT_MIN_SIMILARITY", "0.86"))
+TEXT_FOLLOW_INTERVAL = float(os.environ.get("TEXT_FOLLOW_INTERVAL", "60"))
 
 # ---------------------------------------------------------------- service
 API_TOKEN = os.environ.get("IMAGE_SEARCH_API_TOKEN", "")

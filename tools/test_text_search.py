@@ -92,6 +92,14 @@ class PaginationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "incomplete"):
                 list(pull_products(CatalogClient("", ""), require_complete=True))
 
+    def test_cached_numeric_pagination_strings_are_valid(self):
+        cached = self.page(2, [3])
+        cached["meta"] = {key: str(value) for key, value in cached["meta"].items()}
+        with patch.object(CatalogClient, "list_products_page",
+                          side_effect=[self.page(1, [1, 2]), cached]):
+            products = list(pull_products(CatalogClient("", ""), require_complete=True))
+        self.assertEqual([row["id"] for row in products], [1, 2, 3])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,7 +5,7 @@ import argparse
 import hashlib
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import TypeVar
 from uuid import NAMESPACE_URL, uuid5
 
@@ -25,6 +25,14 @@ def _batches(values: list[T], size: int) -> Iterator[list[T]]:
         yield values[start:start + size]
 
 
+def document_point(alias: str, product_id: str, document: str, payload: dict) -> tuple[str, tuple[str, dict]]:
+    payload = {**payload, "document_hash": hashlib.sha256(document.encode()).hexdigest()}
+    serialized = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+    payload["payload_hash"] = hashlib.sha256(serialized.encode()).hexdigest()
+    point_id = str(uuid5(NAMESPACE_URL, f"{alias}:{product_id}"))
+    return point_id, (document, payload)
+
+
 def _catalogue(tenant: tenants.Tenant, alias: str) -> dict[str, tuple[str, dict]]:
     client = CatalogClient(tenant.laravel_base_url, tenant.laravel_token, tenant.ai_tenant_id)
     documents = {}
@@ -39,11 +47,8 @@ def _catalogue(tenant: tenants.Tenant, alias: str) -> dict[str, tuple[str, dict]
         document = text_search.product_document(product, payload["title"])
         if not document:
             continue
-        payload["document_hash"] = hashlib.sha256(document.encode()).hexdigest()
-        serialized = json.dumps(payload, sort_keys=True, ensure_ascii=False)
-        payload["payload_hash"] = hashlib.sha256(serialized.encode()).hexdigest()
-        point_id = str(uuid5(NAMESPACE_URL, f"{alias}:{product_id}"))
-        documents[point_id] = (document, payload)
+        point_id, item = document_point(alias, str(product_id), document, payload)
+        documents[point_id] = item
     return documents
 
 
@@ -63,22 +68,34 @@ def _existing(client: httpx.Client, collection: str) -> dict[str, dict]:
         scroll["offset"] = offset
 
 
-def sync(tenant: tenants.Tenant) -> dict:
-    engine = tenants._get_engine()
-    if engine is None or not tenant.is_active or not tenant.laravel_base_url:
-        raise ValueError("An active tenant with a catalogue URL and DATABASE_URL is required")
+def lock_id(alias: str) -> int:
+    return int.from_bytes(hashlib.sha256(alias.encode()).digest()[:8], "big", signed=True)
 
-    alias = text_search.collection_name(tenant.ai_tenant_id)
+
+def sync(tenant: tenants.Tenant) -> dict:
+    if not tenant.is_active or not tenant.laravel_base_url:
+        raise ValueError("An active tenant with a catalogue URL is required")
+    return reconcile_documents(tenant.ai_tenant_id, lambda alias: _catalogue(tenant, alias))
+
+
+def reconcile_documents(
+    ai_tenant_id: str, load_documents: Callable[[str], dict[str, tuple[str, dict]]],
+    *, before_publish: Callable[[], None] | None = None,
+) -> dict:
+    engine = tenants._get_engine()
+    if engine is None:
+        raise ValueError("DATABASE_URL is required")
+
+    alias = text_search.collection_name(ai_tenant_id)
     collection = f"{alias}_data"
-    lock_id = int.from_bytes(hashlib.sha256(alias.encode()).digest()[:8], "big", signed=True)
     with engine.begin() as lock:
-        held = lock.execute(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": lock_id}).scalar()
+        held = lock.execute(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": lock_id(alias)}).scalar()
         if not held:
             return {"status": "locked"}
 
         # Read and validate the whole catalogue before changing the index. A
         # partial crawl must never turn temporarily missing products into deletes.
-        documents = _catalogue(tenant, alias)
+        documents = load_documents(alias)
         lock.execute(text("SELECT 1"))
         qdrant.ensure_collection(collection, size=TEXT_VECTOR_SIZE)
 
@@ -94,8 +111,9 @@ def sync(tenant: tenants.Tenant) -> dict:
                 elif previous.get("payload_hash") != payload["payload_hash"]:
                     metadata_updates.append({"overwrite_payload": {"points": [point_id], "payload": payload}})
 
-            logger.info("Text sync %s fetched %d products, %d require embeddings",
-                        tenant.ai_tenant_id, len(documents), len(to_embed))
+            if to_embed:
+                logger.info("Text sync %s fetched %d products, %d require embeddings",
+                            ai_tenant_id, len(documents), len(to_embed))
             for batch in _batches(to_embed, 16):
                 vectors = text_embedding.embed([document for _, document, _ in batch])
                 points = [
@@ -112,6 +130,8 @@ def sync(tenant: tenants.Tenant) -> dict:
                 response.raise_for_status()
 
             stale = sorted(existing.keys() - documents.keys())
+            if before_publish is not None:
+                before_publish()
             for batch in _batches(stale, 256):
                 lock.execute(text("SELECT 1"))
                 response = client.post(f"{points_path}/delete", params={"wait": "true"}, json={"points": batch})

@@ -79,6 +79,18 @@ def _items(data: Any) -> List[Dict[str, Any]]:
     return items if isinstance(items, list) else []
 
 
+def _page_number(value: Any) -> Optional[int]:
+    # Laravel can return cached counts as strings on some pages.
+    if type(value) is int:
+        return value
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        try:
+            return int(value)
+        except ValueError:
+            return None
+    return None
+
+
 def pull_products(
     client: CatalogClient,
     progress: Optional[Dict[str, Any]] = None,
@@ -138,15 +150,15 @@ def pull_products(
             meta = data.get("meta") if isinstance(data, dict) else None
             if not isinstance(meta, dict) or not isinstance(data.get("data"), list):
                 raise RuntimeError("Catalogue response is missing pagination metadata")
-            page_total, per_page, last_page = (
-                meta.get(key) for key in ("total", "per_page", "last_page")
+            page_total, per_page, last_page, current_page = (
+                _page_number(meta.get(key)) for key in ("total", "per_page", "last_page", "current_page")
             )
             if (not isinstance(page_total, int) or page_total < 0
                     or not isinstance(per_page, int) or per_page < 1
                     or not isinstance(last_page, int)
                     or last_page != max(1, (page_total + per_page - 1) // per_page)
                     or not page <= last_page <= MAX_PAGES
-                    or meta.get("current_page") != page
+                    or current_page != page
                     or total != (page - 1) * per_page
                     or len(items) != min(per_page, page_total - total)
                     or (expected_total is not None and page_total != expected_total)):

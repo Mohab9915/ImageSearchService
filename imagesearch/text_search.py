@@ -100,21 +100,25 @@ def _title_matches(tenant: tenants.Tenant, phrase: str, limit: int, threshold: f
 
 
 def search(ai_tenant_id: str, phrase: str, limit: int, threshold: float) -> tuple[str | None, list[dict]]:
-    tenant = tenants.lookup(ai_tenant_id)
-    if tenant is None or not tenant.is_active:
+    tenant = tenants.lookup(ai_tenant_id, strict=True)
+    if tenant is not None and not tenant.is_active:
         return None, []
 
+    base = qdrant.base_collection_name(ai_tenant_id)
     if not _words(phrase):
-        return qdrant.base_collection_name(ai_tenant_id), []
+        return (base if tenant else None), []
 
-    hits = _title_matches(tenant, phrase, limit, threshold)
-    if hits:
-        original = tenants.collection_on_page(tenant.page_id) if tenant.page_id else None
-        return original or qdrant.base_collection_name(ai_tenant_id), hits
+    if tenant is not None:
+        hits = _title_matches(tenant, phrase, limit, threshold)
+        if hits:
+            original = tenants.collection_on_page(tenant.page_id) if tenant.page_id else None
+            return original or base, hits
+    elif qdrant.collection_info(base, timeout=3.0, strict=True) is None:
+        return None, []
 
     index = collection_name(ai_tenant_id)
     if qdrant.collection_info(index, timeout=3.0, strict=True) is None:
-        return qdrant.base_collection_name(ai_tenant_id), []
+        return base, []
 
     try:
         vector, = text_embedding.embed([phrase], query=True)

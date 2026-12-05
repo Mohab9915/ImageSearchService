@@ -214,7 +214,7 @@ def _lock_id(ai_tenant_id: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"bootstrap-lock:{ai_tenant_id}"))
 
 
-def read_lock(ai_tenant_id: str) -> Optional[Dict[str, Any]]:
+def read_lock(ai_tenant_id: str, *, strict: bool = False) -> Optional[Dict[str, Any]]:
     """The lease on this tenant, if one is held."""
     try:
         resp = httpx.get(
@@ -222,9 +222,13 @@ def read_lock(ai_tenant_id: str) -> Optional[Dict[str, Any]]:
             headers=headers(), timeout=10.0,
         )
         if resp.status_code != 200:
+            if strict and resp.status_code != 404:
+                resp.raise_for_status()
             return None
         return (resp.json().get("result") or {}).get("payload")
     except Exception:
+        if strict:
+            raise
         return None
 
 

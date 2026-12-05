@@ -146,13 +146,24 @@ settings.
 python -m imagesearch.text_sync --tenant tn_24_30
 ```
 
-Schedule the same command as a recurring job from this repository to pick up
-catalogue changes. Repeat `--tenant` for multiple tenants or use `--all` for
-active tenants with catalogue URLs. Each run scans the tenant's live catalogue,
-reuses unchanged text vectors, updates metadata, and removes deleted products
-after validating pagination. This picks up changes from both catalogue owners.
-Queries can use the text collection after the first successful run. Tenants
-with catalogue credentials can use live title search during the backfill.
+The service container runs a text follower automatically when `DATABASE_URL`
+is configured. It reads the shared Qdrant image collections every 60 seconds
+after the previous pass finishes, so changes from either service reach the
+text index. It follows the chatbot's active collection pointer after a
+rebuild and keeps one text document per product across all its photos.
+Unchanged text vectors are reused. Product removals and metadata changes
+are applied after a complete scan. A missing image collection must be
+confirmed on successive passes before its text collection is removed.
+Live title search continues to use the tenant's Laravel catalogue.
+
+`TEXT_FOLLOW_INTERVAL` controls how often the follower checks, and
+`TEXT_FOLLOW_THREADS` sets its CPU concurrency. Setting the interval to
+`0` disables it. Set `TEXT_FOLLOW_QDRANT_URL` to a private address for
+the same Qdrant instance to keep scans on the private network. Use
+`python -m imagesearch.serve` to run both processes
+outside the container. The explicit sync command builds from Laravel and
+is useful for a manual backfill. Repeat `--tenant` for several tenants or
+use `--all` for active tenants with catalogue URLs.
 
 ## Configuration
 
