@@ -34,6 +34,12 @@ DATABASE_URL = os.environ.get("DATABASE_URL", "") or os.environ.get("NEW_DATABAS
 SIGLIP_MODEL = os.environ.get("SIGLIP_MODEL", "google/siglip-base-patch16-224")
 VECTOR_SIZE = int(os.environ.get("VECTOR_SIZE", "768"))
 
+# The text model is pinned independently of the chatbot's image vector space.
+TEXT_MODEL = "intfloat/multilingual-e5-small"
+TEXT_MODEL_REVISION = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
+TEXT_VECTOR_SIZE = 384
+TEXT_MIN_SIMILARITY = float(os.environ.get("TEXT_MIN_SIMILARITY", "0.86"))
+
 # ---------------------------------------------------------------- service
 API_TOKEN = os.environ.get("IMAGE_SEARCH_API_TOKEN", "")
 PORT = int(os.environ.get("PORT", "8080"))

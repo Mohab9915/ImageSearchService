@@ -95,18 +95,22 @@ def collection_for_tenant(ai_tenant_id: str, refresh: bool = False) -> Optional[
     return plain
 
 
-def collection_info(collection_name: str) -> Optional[Dict[str, Any]]:
+def collection_info(
+    collection_name: str, *, timeout: float = 10.0, strict: bool = False,
+) -> Optional[Dict[str, Any]]:
     """Qdrant's own view of a collection, or None if it is not there."""
     try:
         resp = httpx.get(
             f"{QDRANT_URL}/collections/{collection_name}",
-            headers=headers(), timeout=10.0,
+            headers=headers(), timeout=timeout,
         )
         if resp.status_code == 404:
             return None
         resp.raise_for_status()
         return resp.json().get("result")
     except Exception as e:
+        if strict:
+            raise RuntimeError("Could not read the text collection") from e
         logger.warning("[QDRANT] Could not read %s: %s", collection_name, e)
         return None
 
@@ -158,6 +162,9 @@ def search(
     vector: List[float],
     limit: int,
     score_threshold: float,
+    *,
+    timeout: float = 20.0,
+    strict: bool = False,
 ) -> List[Dict[str, Any]]:
     """Nearest products, as Qdrant returns them.
 
@@ -165,7 +172,7 @@ def search(
     this service hands back.
     """
     try:
-        with httpx.Client(timeout=20.0) as client:
+        with httpx.Client(timeout=timeout) as client:
             resp = client.post(
                 f"{QDRANT_URL}/collections/{collection_name}/points/search",
                 json={
@@ -177,11 +184,15 @@ def search(
                 headers=headers(),
             )
         if resp.status_code != 200:
+            if strict:
+                resp.raise_for_status()
             logger.warning("[QDRANT] Search on %s failed: %s %s",
                            collection_name, resp.status_code, resp.text[:200])
             return []
         return resp.json().get("result", [])
     except Exception as e:
+        if strict:
+            raise RuntimeError("Could not query the text collection") from e
         logger.error("[QDRANT] Search on %s errored: %s", collection_name, e)
         return []
 

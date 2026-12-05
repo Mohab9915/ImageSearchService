@@ -26,6 +26,14 @@ m='google/siglip-base-patch16-224';\
 SiglipModel.from_pretrained(m); SiglipProcessor.from_pretrained(m);\
 print('siglip cached')"
 
+COPY imagesearch/config.py /tmp/imagesearch_config.py
+RUN PYTHONPATH=/tmp python -c "\
+from transformers import AutoModel, AutoTokenizer;\
+from imagesearch_config import TEXT_MODEL, TEXT_MODEL_REVISION;\
+AutoTokenizer.from_pretrained(TEXT_MODEL, revision=TEXT_MODEL_REVISION);\
+AutoModel.from_pretrained(TEXT_MODEL, revision=TEXT_MODEL_REVISION, use_safetensors=True);\
+print('text model cached')"
+
 ENV HF_HUB_OFFLINE=1
 
 COPY --chown=app:app . .

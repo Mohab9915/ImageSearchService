@@ -38,10 +38,10 @@ class CatalogClient:
         self.ai_tenant_id = ai_tenant_id
 
     def _headers(self) -> dict:
-        return {
-            "Authorization": f"Bearer {self.api_token}",
-            "Accept": "application/json",
-        }
+        headers = {"Accept": "application/json"}
+        if self.api_token:
+            headers["Authorization"] = f"Bearer {self.api_token}"
+        return headers
 
     def list_products_page(self, *, limit: int, page: int) -> dict:
         resp = httpx.get(
@@ -52,6 +52,16 @@ class CatalogClient:
         )
         resp.raise_for_status()
         return resp.json()
+
+    def search_products(self, phrase: str, *, limit: int) -> list[dict]:
+        response = httpx.get(
+            f"{self.base_url}/products",
+            params={"name": phrase, "limit": limit},
+            headers=self._headers(),
+            timeout=httpx.Timeout(3.0),
+        )
+        response.raise_for_status()
+        return _items(response.json())
 
     def reachable(self) -> bool:
         """One cheap call, so a bootstrap fails fast on bad credentials
@@ -72,6 +82,8 @@ def _items(data: Any) -> List[Dict[str, Any]]:
 def pull_products(
     client: CatalogClient,
     progress: Optional[Dict[str, Any]] = None,
+    *,
+    require_complete: bool = False,
 ) -> Iterator[Dict[str, Any]]:
     """Stream every product, page by page.
 
@@ -84,6 +96,7 @@ def pull_products(
     size_idx = 0
     page = 1
     total = 0
+    expected_total = None
 
     while page <= MAX_PAGES:
         data = None
@@ -119,6 +132,26 @@ def pull_products(
                 progress["total"] = catalog_total
 
         items = _items(data)
+        if require_complete:
+            # A reconciliation can delete stale points. Require a complete
+            # catalogue snapshot before treating a missing product as deleted.
+            meta = data.get("meta") if isinstance(data, dict) else None
+            if not isinstance(meta, dict) or not isinstance(data.get("data"), list):
+                raise RuntimeError("Catalogue response is missing pagination metadata")
+            page_total, per_page, last_page = (
+                meta.get(key) for key in ("total", "per_page", "last_page")
+            )
+            if (not isinstance(page_total, int) or page_total < 0
+                    or not isinstance(per_page, int) or per_page < 1
+                    or not isinstance(last_page, int)
+                    or last_page != max(1, (page_total + per_page - 1) // per_page)
+                    or not page <= last_page <= MAX_PAGES
+                    or meta.get("current_page") != page
+                    or total != (page - 1) * per_page
+                    or len(items) != min(per_page, page_total - total)
+                    or (expected_total is not None and page_total != expected_total)):
+                raise RuntimeError(f"Catalogue pagination changed or is incomplete at page {page}")
+            expected_total = page_total
         if not items:
             break
 
@@ -129,7 +162,10 @@ def pull_products(
             yield product
 
         logger.info("[CATALOG] pulled page %d (%d products so far)", page, total)
-        if len(items) < ladder[size_idx]:
+        if require_complete:
+            if total == expected_total:
+                break
+        elif len(items) < ladder[size_idx]:
             break
         page += 1
 

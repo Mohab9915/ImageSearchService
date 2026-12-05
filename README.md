@@ -127,16 +127,43 @@ is already doing it. Poll `GET /tenants/{id}`. Pass `{"wait": true}` to hold
 the request open instead — only sensible with a `limit`, since a full catalog
 takes many minutes.
 
+## Text search and catalogue sync
+
+`POST /search/text` checks the tenant's Laravel product names first and verifies
+matched titles locally. If that returns no eligible results, it searches text
+embeddings in Qdrant. Both paths return the existing search result fields.
+Title scores reflect token matching. Semantic scores are cosine similarity,
+subject to `TEXT_MIN_SIMILARITY` (default `0.86`) and the caller's threshold.
+Calibrate this floor on actual merchant queries.
+
+The Docker build caches the pinned multilingual E5 model. It encodes catalogue
+documents as passages and transcribed requests as queries. Workers load it on
+their first semantic lookup, or at startup with `TEXT_WARMUP_ON_START=true`.
+Run the sync command in the service image with its `DATABASE_URL` and Qdrant
+settings.
+
+```bash
+python -m imagesearch.text_sync --tenant tn_24_30
+```
+
+Schedule the same command as a recurring job from this repository to pick up
+catalogue changes. Repeat `--tenant` for multiple tenants or use `--all` for
+active tenants with catalogue URLs. Each run scans the tenant's live catalogue,
+reuses unchanged text vectors, updates metadata, and removes deleted products
+after validating pagination. This picks up changes from both catalogue owners.
+Queries can use the text collection after the first successful run. Tenants
+with catalogue credentials can use live title search during the backfill.
+
 ## Configuration
 
 Copy `.env.example`. The two that matter:
 
 - `QDRANT_URL` — **must** be the chatbot's Qdrant. Point it elsewhere and
   this service builds a second, parallel index nothing else can read.
-- `DATABASE_URL` — the chatbot's Postgres, read-only. Only needed so a
-  bootstrap can look up a tenant's Laravel credentials; searching works
-  without it, and a bootstrap can carry `laravel_base_url` and
-  `laravel_token` in the request instead.
+- `DATABASE_URL` — the chatbot's Postgres, read-only. Supplies the tenant's
+  Laravel catalogue credentials for title search and text sync. Image searches
+  can resolve a collection by name, and an image bootstrap can carry
+  `laravel_base_url` and `laravel_token` in the request.
 
 `IMAGE_SEARCH_API_TOKEN` is a bearer token for every route except `/health`.
 Empty means open — fine on a private network, wrong on a public URL.

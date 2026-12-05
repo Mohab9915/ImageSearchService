@@ -9,7 +9,7 @@ that tenant has no collection at all.
     POST /tenants/{ai_tenant_id}/bootstrap    index, if and only if unindexed
     POST /tenants/{ai_tenant_id}/events/product   one product created/updated/deleted
     POST /search                              by image url, or an upload
-    POST /search/text                         by phrase, same vectors
+    POST /search/text                         by catalogue title or text vectors
 """
 from __future__ import annotations
 
@@ -28,10 +28,10 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from imagesearch import bootstrap, embedding, events, qdrant, results, tenants
+from imagesearch import bootstrap, embedding, events, qdrant, results, tenants, text_embedding, text_search
 from imagesearch.config import (
     API_TOKEN, DEFAULT_LIMIT, DEFAULT_SCORE_THRESHOLD, MAX_UPLOAD_BYTES,
-    QDRANT_URL, RATE_LIMIT_PER_MINUTE, SIGLIP_MODEL, SIMILAR_SCORE_THRESHOLD,
+    QDRANT_URL, RATE_LIMIT_PER_MINUTE, SIGLIP_MODEL, SIMILAR_SCORE_THRESHOLD, TEXT_MODEL,
 )
 from imagesearch.ratelimit import RateLimiter
 
@@ -89,10 +89,12 @@ async def _rate_limit(request: Request, call_next):
 # ------------------------------------------------------------------ model
 @app.on_event("startup")
 def _warmup() -> None:
+    import threading
 
     if os.environ.get("WARMUP_ON_START", "false").strip().lower() in ("1", "true", "yes"):
-        import threading
         threading.Thread(target=embedding.warmup_model, daemon=True).start()
+    if os.environ.get("TEXT_WARMUP_ON_START", "false").strip().lower() in ("1", "true", "yes"):
+        threading.Thread(target=text_embedding.warmup_model, daemon=True).start()
 
 
 # ------------------------------------------------------------------ types
@@ -113,8 +115,7 @@ class TextSearchRequest(BaseModel):
     ai_tenant_id: str
     query: str
     limit: int = Field(DEFAULT_LIMIT, ge=1, le=50)
-    # Text and image vectors sit in the same space but text scores run lower,
-    # so the image threshold would return nothing.
+    # Callers can raise the threshold. The text index also has its own floor.
     score_threshold: float = Field(0.0, ge=0.0, le=1.0)
     collapse_by_product: bool = True
 
@@ -155,6 +156,8 @@ def health() -> Dict[str, Any]:
         "collections": len(collections),
         "model": SIGLIP_MODEL,
         "model_loaded": embedding._model is not None,
+        "text_model": TEXT_MODEL,
+        "text_model_loaded": text_embedding.is_loaded(),
         "auth_required": bool(API_TOKEN),
     }
 
@@ -335,12 +338,28 @@ async def search_by_upload(
 
 @app.post("/search/text", dependencies=[Depends(require_token)])
 def search_by_text(body: TextSearchRequest) -> Dict[str, Any]:
-    """Find products from a phrase, against the same picture vectors."""
-    return _search(
-        body.ai_tenant_id, embedding.embed_text(body.query),
-        body.limit, body.score_threshold, body.collapse_by_product,
-        "that query",
-    )
+    """Match a product title first, then search multilingual text vectors."""
+    phrase = " ".join(body.query.split())
+    if not phrase:
+        raise HTTPException(status_code=422, detail="Could not read that query")
+    try:
+        collection, hits = text_search.search(body.ai_tenant_id, phrase, body.limit, body.score_threshold)
+    except RuntimeError as error:
+        logger.error("Text search unavailable for %s (%s)", body.ai_tenant_id, str(error))
+        raise HTTPException(status_code=503, detail="Text search is temporarily unavailable") from error
+    if collection is None:
+        resolution = bootstrap.resolve(body.ai_tenant_id)
+        if not resolution.indexed:
+            raise HTTPException(status_code=404, detail={
+                "error": "tenant is not indexed",
+                "ai_tenant_id": body.ai_tenant_id,
+                "collection": resolution.collection,
+                "hint": f"POST /tenants/{body.ai_tenant_id}/bootstrap to index it",
+            })
+        collection = resolution.collection
+    rows = (results.best_per_product(hits, body.limit) if body.collapse_by_product
+            else [results.to_row(hit) for hit in hits][:body.limit])
+    return {"ai_tenant_id": body.ai_tenant_id, "collection": collection, "count": len(rows), "results": rows}
 
 
 @app.get("/collections", dependencies=[Depends(require_token)])
