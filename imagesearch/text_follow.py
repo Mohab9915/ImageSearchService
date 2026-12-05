@@ -61,8 +61,11 @@ def _inventory(connection, client: httpx.Client) -> tuple[set[str], dict[str, st
     return names, _sources(names, registrations)
 
 
-def _count(client: httpx.Client, collection: str) -> int:
-    response = client.post(f"/collections/{collection}/points/count", json={"exact": True})
+def _count(client: httpx.Client, collection: str, *, owner_filter: dict | None = None) -> int:
+    request = {"exact": True}
+    if owner_filter is not None:
+        request["filter"] = owner_filter
+    response = client.post(f"/collections/{collection}/points/count", json=request)
     response.raise_for_status()
     return response.json()["result"]["count"]
 
@@ -70,12 +73,16 @@ def _count(client: httpx.Client, collection: str) -> int:
 def _image_documents(
     client: httpx.Client, tenant_id: str, collection: str, alias: str,
 ) -> dict[str, tuple[str, dict]]:
-    expected = _count(client, collection)
+    owner_filter = {"must": [{"key": "ai_tenant_id", "match": {"value": tenant_id}}]}
+    expected = _count(client, collection, owner_filter=owner_filter)
+    if expected == 0 and _count(client, collection) != 0:
+        raise RuntimeError("Image collection contains points, but none are verified for this tenant")
     candidates = {}
     point_ids = set()
     preferred_ids = {}
     request = {
         "limit": 256,
+        "filter": owner_filter,
         "with_vector": False,
         "with_payload": [*_RESULT_FIELDS, "description", "updated_at",
                          *(f"raw_product.{field}" for field in _DOCUMENT_FIELDS)],
@@ -111,7 +118,7 @@ def _image_documents(
             raise RuntimeError("Image collection scroll did not advance")
         request["offset"] = offset
 
-    if len(point_ids) != expected or _count(client, collection) != expected:
+    if len(point_ids) != expected or _count(client, collection, owner_filter=owner_filter) != expected:
         raise RuntimeError("Image collection changed while scrolling")
 
     documents = {}

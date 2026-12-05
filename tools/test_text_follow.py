@@ -1,6 +1,7 @@
 """Regression checks for selecting and projecting the active image index."""
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -41,12 +42,21 @@ class DocumentsTests(unittest.TestCase):
     collection = "tenant_products_tn_a"
     alias = text_search.collection_name(tenant)
 
-    def project(self, points, *, ending_count=None):
+    def project(self, points, *, ending_count=None, total_without_filter=None):
         counts = iter([len(points), len(points) if ending_count is None else ending_count])
+        owner_filter = {"must": [{"key": "ai_tenant_id", "match": {"value": self.tenant}}]}
 
         def handle(request):
+            body = json.loads(request.content)
             if request.url.path.endswith("/count"):
-                return httpx.Response(200, json={"result": {"count": next(counts)}})
+                if "filter" not in body:
+                    self.assertIsNotNone(total_without_filter)
+                    count = total_without_filter
+                else:
+                    self.assertEqual(body["filter"], owner_filter)
+                    count = next(counts)
+                return httpx.Response(200, json={"result": {"count": count}})
+            self.assertEqual(body["filter"], owner_filter)
             return httpx.Response(200, json={"result": {"points": points, "next_page_offset": None}})
 
         with httpx.Client(base_url="https://qdrant.test", transport=httpx.MockTransport(handle)) as client:
@@ -71,6 +81,10 @@ class DocumentsTests(unittest.TestCase):
             self.project([point], ending_count=2)
         with self.assertRaisesRegex(RuntimeError, "unverified tenant ownership"):
             self.project([{"id": 1, "payload": {"ai_tenant_id": "tn_elsewhere", "product_id": 1}}])
+
+    def test_foreign_only_index_does_not_overwrite_existing_text(self):
+        with self.assertRaisesRegex(RuntimeError, "none are verified"):
+            self.project([], total_without_filter=5)
 
 
 if __name__ == "__main__":
