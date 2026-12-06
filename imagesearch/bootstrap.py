@@ -181,6 +181,19 @@ def _client_for(ai_tenant_id: str,
             tenant.currency, tenant.locale)
 
 
+def force_refusal(ai_tenant_id: str, force: bool) -> Optional[Dict[str, Any]]:
+    if not force or ALLOW_FORCE_REINDEX:
+        return None
+    logger.info("[BOOTSTRAP] Refused forced reload for %s: in-place indexing is disabled",
+                ai_tenant_id)
+    return {
+        "status": "refused",
+        "ai_tenant_id": ai_tenant_id,
+        "detail": "Direct forced reload is disabled. Use the chatbot catalogue rebuild "
+                  "to keep the current catalogue serving until its replacement is ready.",
+    }
+
+
 def bootstrap_if_missing(
     ai_tenant_id: str,
     *,
@@ -193,6 +206,7 @@ def bootstrap_if_missing(
 
     Returns a dict whose `status` is one of:
       skipped   -- already indexed; nothing was embedded
+      refused   -- direct forced re-indexing is disabled
       locked    -- another process is bootstrapping this tenant right now
       completed -- the catalog was pulled and embedded
       failed    -- something went wrong; `detail` says what
@@ -202,13 +216,9 @@ def bootstrap_if_missing(
     way to rebuild a catalog is the chatbot's own sync, which builds into a
     fresh collection and swaps only on success. This one writes in place.
     """
-    if force and not ALLOW_FORCE_REINDEX:
-        return {
-            "status": "failed",
-            "ai_tenant_id": ai_tenant_id,
-            "detail": "force re-index is disabled; set ALLOW_FORCE_REINDEX=true "
-                      "to allow it, and only when nothing is reading the catalog",
-        }
+    refusal = force_refusal(ai_tenant_id, force)
+    if refusal is not None:
+        return refusal
 
     with _local:
         res = resolve(ai_tenant_id, refresh=True)

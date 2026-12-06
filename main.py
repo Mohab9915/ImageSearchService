@@ -198,11 +198,11 @@ def tenant_bootstrap(
     body: BootstrapRequest,
     background: BackgroundTasks,
 ) -> Dict[str, Any]:
-    """Index this tenant's catalog if -- and only if -- it has none.
+    """Index a missing catalogue or report why a forced reload was refused."""
+    refusal = bootstrap.force_refusal(ai_tenant_id, body.force)
+    if refusal is not None:
+        return refusal
 
-    A tenant the chatbot already indexed comes back `skipped` without a
-    single embedding being computed.
-    """
     kwargs = dict(
         laravel_base_url=body.laravel_base_url,
         laravel_token=body.laravel_token,
