@@ -140,8 +140,7 @@ class BootstrapRequest(BaseModel):
     )
     force: bool = Field(
         False,
-        description="Re-embed a tenant that already has a collection. "
-                    "Refused unless ALLOW_FORCE_REINDEX is set.",
+        description="Build and publish a replacement catalogue using the chatbot worker.",
     )
 
 
@@ -198,10 +197,9 @@ def tenant_bootstrap(
     body: BootstrapRequest,
     background: BackgroundTasks,
 ) -> Dict[str, Any]:
-    """Index a missing catalogue or report why a forced reload was refused."""
-    refusal = bootstrap.force_refusal(ai_tenant_id, body.force)
-    if refusal is not None:
-        return refusal
+    """Index a missing catalogue or queue a safe replacement."""
+    if body.force:
+        return bootstrap.request_rebuild(ai_tenant_id, limit=body.limit, wait=body.wait)
 
     kwargs = dict(
         laravel_base_url=body.laravel_base_url,

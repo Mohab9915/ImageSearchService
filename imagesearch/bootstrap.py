@@ -12,12 +12,16 @@ the chatbot is reading would serve a half-built catalog to customers.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Any, Dict, Optional
+from urllib.parse import quote
+
+import httpx
 
 from imagesearch import qdrant, tenants
 from imagesearch.config import ALLOW_FORCE_REINDEX, BOOTSTRAP_LOCK_TTL
@@ -181,17 +185,42 @@ def _client_for(ai_tenant_id: str,
             tenant.currency, tenant.locale)
 
 
-def force_refusal(ai_tenant_id: str, force: bool) -> Optional[Dict[str, Any]]:
-    if not force or ALLOW_FORCE_REINDEX:
-        return None
-    logger.info("[BOOTSTRAP] Refused forced reload for %s: in-place indexing is disabled",
-                ai_tenant_id)
-    return {
-        "status": "refused",
-        "ai_tenant_id": ai_tenant_id,
-        "detail": "Direct forced reload is disabled. Use the chatbot catalogue rebuild "
-                  "to keep the current catalogue serving until its replacement is ready.",
-    }
+def request_rebuild(ai_tenant_id: str, *, limit: int, wait: bool) -> Dict[str, Any]:
+    """Ask the chatbot to build a replacement without touching the live index."""
+    result = {"ai_tenant_id": ai_tenant_id}
+    if limit or wait:
+        return {**result, "status": "refused",
+                "detail": "A forced reload runs in the background and must include the whole catalogue."}
+
+    base_url = os.environ.get("CHATBOT_REBUILD_URL", "").rstrip("/")
+    token = os.environ.get("CATALOG_REBUILD_TOKEN", "")
+    if not base_url or not token:
+        return {**result, "status": "refused", "detail": "The catalogue rebuild service is not configured."}
+
+    try:
+        response = httpx.post(
+            f"{base_url}/tenants/{quote(ai_tenant_id, safe='')}/catalog/rebuild",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=8.0,
+        )
+        if response.status_code == 409:
+            return {**result, "status": "refused", "detail": response.json()["detail"]}
+        if response.status_code != 202:
+            logger.warning("[BOOTSTRAP] Rebuild gateway returned %s for %s",
+                           response.status_code, ai_tenant_id)
+            return {**result, "status": "failed",
+                    "detail": "The catalogue rebuild service did not confirm a job."}
+        job_id = response.json()["job_id"]
+        if not isinstance(job_id, str) or not job_id:
+            raise ValueError("Missing catalogue rebuild job ID")
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        logger.warning("[BOOTSTRAP] Rebuild gateway could not confirm %s: %s",
+                       ai_tenant_id, type(exc).__name__)
+        return {**result, "status": "failed",
+                "detail": "Could not confirm a rebuild job. Check tenant status before retrying."}
+
+    return {**result, "status": "accepted", "job_id": job_id,
+            "detail": "Catalogue rebuild queued or already running. Poll GET /tenants/{id} for progress."}
 
 
 def bootstrap_if_missing(
@@ -206,7 +235,6 @@ def bootstrap_if_missing(
 
     Returns a dict whose `status` is one of:
       skipped   -- already indexed; nothing was embedded
-      refused   -- direct forced re-indexing is disabled
       locked    -- another process is bootstrapping this tenant right now
       completed -- the catalog was pulled and embedded
       failed    -- something went wrong; `detail` says what
@@ -216,9 +244,12 @@ def bootstrap_if_missing(
     way to rebuild a catalog is the chatbot's own sync, which builds into a
     fresh collection and swaps only on success. This one writes in place.
     """
-    refusal = force_refusal(ai_tenant_id, force)
-    if refusal is not None:
-        return refusal
+    if force and not ALLOW_FORCE_REINDEX:
+        return {
+            "status": "failed",
+            "ai_tenant_id": ai_tenant_id,
+            "detail": "Offline in-place indexing requires ALLOW_FORCE_REINDEX=true.",
+        }
 
     with _local:
         res = resolve(ai_tenant_id, refresh=True)

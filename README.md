@@ -180,9 +180,15 @@ Copy `.env.example`. The two that matter:
 Empty means open — fine on a private network, wrong on a public URL.
 `/health` reports which it is.
 
-`ALLOW_FORCE_REINDEX` is off. Without it, `{"force": true}` is refused. The
-ordinary way to rebuild a catalog is the chatbot's own sync, which builds
-into a fresh collection and swaps only on success; this one writes in place.
+With `{"force": true}`, the bootstrap endpoint asks the chatbot to build a
+replacement using the tenant's saved catalogue credentials. It returns
+`accepted` with a job ID once the chatbot confirms a queued or active job.
+Poll `GET /tenants/{ai_tenant_id}` for progress and completion. This mode
+rebuilds the full catalogue in the background.
+
+Set `CHATBOT_REBUILD_URL` to the chatbot's private service URL and share
+`CATALOG_REBUILD_TOKEN` with that service. Neither setting is needed for
+normal search or the initial bootstrap of an unindexed tenant.
 
 ## Running
 
