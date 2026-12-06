@@ -63,6 +63,17 @@ class CatalogClient:
         response.raise_for_status()
         return _items(response.json())
 
+    def product_total(self) -> Optional[int]:
+        response = httpx.get(
+            f"{self.base_url}/products",
+            params={"limit": 1, "page": 1},
+            headers=self._headers(),
+            timeout=4.0,
+        )
+        response.raise_for_status()
+        total = _page_number((response.json().get("meta") or {}).get("total"))
+        return total if total is not None and total >= 0 else None
+
     def reachable(self) -> bool:
         """One cheap call, so a bootstrap fails fast on bad credentials
         rather than after taking the lock and creating a collection."""

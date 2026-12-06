@@ -104,3 +104,42 @@ def collection_on_page(page_id: str) -> Optional[str]:
     except Exception as e:
         logger.warning("[TENANTS] Could not read collection for page %s: %s", page_id, e)
         return None
+
+
+def catalogue_pulls(ai_tenant_id: str, collection: Optional[str]):
+    """Read the chatbot's newest pull and last successful pull for the live collection."""
+    engine = _get_engine()
+    if engine is None:
+        return None, None
+
+    from sqlalchemy import text
+    from sqlalchemy.exc import ProgrammingError
+
+    try:
+        with engine.connect() as conn:
+            rows = conn.execute(text("""
+                SELECT * FROM (
+                    SELECT 'latest' AS kind, job_id, status, collection_name,
+                           processed, indexed, total_expected, created_at, updated_at, finished_at
+                    FROM catalog_sync_jobs
+                    WHERE ai_tenant_id = :tenant AND mode = 'pull'
+                    ORDER BY id DESC LIMIT 1
+                ) latest
+                UNION ALL
+                SELECT * FROM (
+                    SELECT 'published' AS kind, job_id, status, collection_name,
+                           processed, indexed, total_expected, created_at, updated_at, finished_at
+                    FROM catalog_sync_jobs
+                    WHERE ai_tenant_id = :tenant AND mode = 'pull'
+                      AND collection_name = :collection AND status = 'completed'
+                      AND finished_at IS NOT NULL
+                    ORDER BY finished_at DESC, id DESC LIMIT 1
+                ) published
+            """), {"tenant": ai_tenant_id, "collection": collection}).mappings()
+            jobs = {row["kind"]: dict(row) for row in rows}
+            return jobs.get("latest"), jobs.get("published")
+    except ProgrammingError as exc:
+        # Older installations can run without the chatbot job table.
+        if getattr(exc.orig, "pgcode", None) != "42P01":
+            raise
+        return None, None

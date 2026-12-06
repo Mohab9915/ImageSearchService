@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from functools import lru_cache
 from typing import Any, Dict, Optional
 
 from imagesearch import qdrant, tenants
@@ -84,12 +87,50 @@ def resolve(ai_tenant_id: str, refresh: bool = False) -> Resolution:
     return Resolution(ai_tenant_id, name, True, points, points > 0, source)
 
 
+@lru_cache(maxsize=256)
+def _catalogue_total(ai_tenant_id: str, minute: int) -> Optional[int]:
+    # Older chatbot workers don't persist the total. Limit how often polling
+    # can ask Laravel for it, including when Laravel is unavailable.
+    try:
+        client, _, _ = _client_for(ai_tenant_id, None, None)
+        return client.product_total()
+    except Exception:
+        logger.debug("[BOOTSTRAP] Could not read catalogue total for %s", ai_tenant_id)
+        return None
+
+
+def _unix_time(value: datetime) -> float:
+    return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).timestamp()
+
+
 def status(ai_tenant_id: str) -> Dict[str, Any]:
     """Everything a caller might want to know before searching."""
     res = resolve(ai_tenant_id)
     out = asdict(res)
 
-    running = _running.get(ai_tenant_id)
+    live_collection = res.collection if res.indexed else None
+    latest, published = tenants.catalogue_pulls(ai_tenant_id, live_collection)
+    lock = qdrant.read_lock(ai_tenant_id) or {}
+    running = None
+    if (latest and latest["status"] in ("queued", "running")
+            and time.time() - _unix_time(latest["updated_at"] or latest["created_at"])
+            < BOOTSTRAP_LOCK_TTL):
+        total = latest["total_expected"]
+        if total is None:
+            total = _catalogue_total(ai_tenant_id, int(time.time() // 60))
+        running = {
+            "job_id": latest["job_id"],
+            "phase": "starting" if latest["status"] == "queued" else "indexing",
+            "collection": latest["collection_name"],
+            "processed": latest["processed"] or 0,
+            "indexed": latest["indexed"] or 0,
+            "total": total,
+        }
+    if running is None:
+        running = _running.get(ai_tenant_id)
+    if running is None and lock.get("state") == "running":
+        if time.time() - (lock.get("started_at") or 0) < BOOTSTRAP_LOCK_TTL:
+            running = {"phase": "indexing", "processed": 0, "total": None}
     if running:
         running = dict(running)
         total = running.get("total")
@@ -97,8 +138,23 @@ def status(ai_tenant_id: str) -> Dict[str, Any]:
         running["percent"] = round(100 * processed / total, 1) if total else None
     out["running"] = running
 
-    lock = qdrant.read_lock(ai_tenant_id)
-    out["last_bootstrap"] = lock
+    out["last_bootstrap"] = lock if lock.get("state") == "completed" and res.indexed else None
+    if published:
+        out["last_bootstrap"] = {
+            "state": "completed",
+            "job_id": published["job_id"],
+            "collection": live_collection,
+            "finished_at": _unix_time(published["finished_at"]),
+            "processed": published["processed"] or 0,
+            "total": (published["total_expected"] if published["total_expected"] is not None
+                      else published["processed"]),
+        }
+    if latest and latest["status"] == "failed":
+        out["last_bootstrap_failure"] = {
+            "job_id": latest["job_id"],
+            "collection": latest["collection_name"],
+            "finished_at": _unix_time(latest["finished_at"]) if latest["finished_at"] else None,
+        }
     return out
 
 
