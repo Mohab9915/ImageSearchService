@@ -53,10 +53,13 @@ class CatalogClient:
         resp.raise_for_status()
         return resp.json()
 
-    def search_products(self, phrase: str, *, limit: int) -> list[dict]:
+    def search_products(self, phrase: str, *, limit: int, locale: str | None = None) -> list[dict]:
+        params = {"name": phrase, "limit": limit}
+        if locale:
+            params["locale"] = locale
         response = httpx.get(
             f"{self.base_url}/products",
-            params={"name": phrase, "limit": limit},
+            params=params,
             headers=self._headers(),
             timeout=httpx.Timeout(3.0),
         )

@@ -25,13 +25,20 @@ def _categories(match: Dict[str, Any]) -> set:
     }
 
 
-def same_category_as_first(matches: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Keep visually similar results without crossing catalog categories."""
-    if not matches:
-        return matches
-    categories = _categories(matches[0])
-    return ([match for match in matches if categories & _categories(match)]
-            if categories else matches)
+def with_similar_matches(
+    matches: List[Dict[str, Any]], score_threshold: float,
+) -> List[Dict[str, Any]]:
+    """Expand a confident visual match with weaker hits from its category."""
+    confident = [match for match in matches if match["score"] >= score_threshold]
+    if not confident:
+        return []
+    categories = _categories(confident[0])
+    if not categories:
+        return confident
+    return confident + [
+        match for match in matches
+        if match["score"] < score_threshold and categories & _categories(match)
+    ]
 
 
 def to_row(match: Dict[str, Any]) -> Dict[str, Any]:

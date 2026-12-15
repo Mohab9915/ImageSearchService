@@ -39,11 +39,11 @@ def _plain(value: Any, limit: int = 500) -> str:
     return " ".join(value.split())[:limit]
 
 
-def product_payload(product: dict, tenant: tenants.Tenant) -> dict:
+def product_payload(product: dict, tenant: tenants.Tenant, *, locale: str | None = None) -> dict:
     image_url = next(iter(indexer.image_url_candidates(product)), "")
     payload = indexer.build_product_payload(
         product, indexer._product_sku(product), image_url,
-        tenant.ai_tenant_id, tenant.page_id, tenant.currency, tenant.locale,
+        tenant.ai_tenant_id, tenant.page_id, tenant.currency, locale or tenant.locale,
     )
     payload.pop("raw_product", None)
     payload.pop("description", None)
@@ -71,12 +71,14 @@ def product_document(product: dict, title: str) -> str:
     return "\n".join(dict.fromkeys(field for field in fields if field))[:2400]
 
 
-def _title_matches(tenant: tenants.Tenant, phrase: str, limit: int, threshold: float) -> list[dict]:
+def _title_matches(
+    tenant: tenants.Tenant, phrase: str, limit: int, threshold: float, locale: str | None,
+) -> list[dict]:
     if not tenant.laravel_base_url:
         return []
     client = CatalogClient(tenant.laravel_base_url, tenant.laravel_token, tenant.ai_tenant_id)
     try:
-        products = client.search_products(phrase, limit=min(100, max(12, limit * 2)))
+        products = client.search_products(phrase, limit=min(100, max(12, limit * 2)), locale=locale)
     except (httpx.HTTPError, ValueError, TypeError) as error:
         logger.warning("Title lookup for %s failed (%s)", tenant.ai_tenant_id, type(error).__name__)
         return []
@@ -87,7 +89,7 @@ def _title_matches(tenant: tenants.Tenant, phrase: str, limit: int, threshold: f
     for product in products:
         if not isinstance(product, dict) or product.get("id") is None:
             continue
-        payload = product_payload(product, tenant)
+        payload = product_payload(product, tenant, locale=locale)
         title_words = _words(payload["title"])
         # Some catalogue versions ignore unknown filters. Verify matching
         # tokens locally before accepting the catalogue's candidate list.
@@ -95,11 +97,15 @@ def _title_matches(tenant: tenants.Tenant, phrase: str, limit: int, threshold: f
             continue
         score = 1.0 if title_words == query_words else 0.95
         if score >= threshold:
-            hits.append({"payload": payload, "score": score})
-    return sorted(hits, key=lambda hit: -hit["score"])[:limit]
+            starts_with_query = title_words[:len(query_words)] == query_words
+            hits.append((score, starts_with_query, {"payload": payload, "score": score}))
+    hits.sort(key=lambda hit: (hit[0], hit[1]), reverse=True)
+    return [hit for _, _, hit in hits[:limit]]
 
 
-def search(ai_tenant_id: str, phrase: str, limit: int, threshold: float) -> tuple[str | None, list[dict]]:
+def search(
+    ai_tenant_id: str, phrase: str, limit: int, threshold: float, *, locale: str | None = None,
+) -> tuple[str | None, list[dict]]:
     tenant = tenants.lookup(ai_tenant_id, strict=True)
     if tenant is not None and not tenant.is_active:
         return None, []
@@ -109,7 +115,13 @@ def search(ai_tenant_id: str, phrase: str, limit: int, threshold: float) -> tupl
         return (base if tenant else None), []
 
     if tenant is not None:
-        hits = _title_matches(tenant, phrase, limit, threshold)
+        locale = (locale or "").strip()
+        if not locale and any(unicodedata.name(c, "").startswith("ARABIC LETTER") for c in phrase):
+            locale = "ar"
+        locale = locale or tenant.locale
+        if locale and locale.replace("_", "-").split("-", 1)[0].lower() == "ar":
+            locale = "ar"
+        hits = _title_matches(tenant, phrase, limit, threshold, locale)
         if hits:
             original = tenants.collection_on_page(tenant.page_id) if tenant.page_id else None
             return original or base, hits

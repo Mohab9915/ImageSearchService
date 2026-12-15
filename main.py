@@ -114,6 +114,7 @@ class SearchRequest(BaseModel):
 class TextSearchRequest(BaseModel):
     ai_tenant_id: str
     query: str
+    locale: Optional[str] = None
     limit: int = Field(DEFAULT_LIMIT, ge=1, le=50)
     # Callers can raise the threshold. The text index also has its own floor.
     score_threshold: float = Field(0.0, ge=0.0, le=1.0)
@@ -265,22 +266,17 @@ def _search(
             },
         )
 
-    if similar_threshold is not None:
-        raw = qdrant.search(res.collection, vector, limit * 8, similar_threshold)
-        raw = results.same_category_as_first(raw)
-        rows = results.best_per_product(raw, limit) if collapse else [results.to_row(m) for m in raw][:limit]
-        return {
-            "ai_tenant_id": ai_tenant_id,
-            "collection": res.collection,
-            "count": len(rows),
-            "results": rows,
-        }
-
     # Ask for more than requested when collapsing: several of the hits will
     # be different pictures of one product and merge into a single row.
-    raw = qdrant.search(res.collection, vector,
-                        limit * 4 if collapse else limit,
-                        score_threshold)
+    candidate_limit = limit * 4 if collapse else limit
+    threshold = score_threshold
+    if similar_threshold is not None and similar_threshold < score_threshold:
+        candidate_limit = limit * 8
+        threshold = similar_threshold
+
+    raw = qdrant.search(res.collection, vector, candidate_limit, threshold)
+    if threshold < score_threshold:
+        raw = results.with_similar_matches(raw, score_threshold)
 
     rows = (results.best_per_product(raw, limit) if collapse
             else [results.to_row(m) for m in raw][:limit])
@@ -341,7 +337,9 @@ def search_by_text(body: TextSearchRequest) -> Dict[str, Any]:
     if not phrase:
         raise HTTPException(status_code=422, detail="Could not read that query")
     try:
-        collection, hits = text_search.search(body.ai_tenant_id, phrase, body.limit, body.score_threshold)
+        collection, hits = text_search.search(
+            body.ai_tenant_id, phrase, body.limit, body.score_threshold, locale=body.locale,
+        )
     except RuntimeError as error:
         logger.error("Text search unavailable for %s (%s)", body.ai_tenant_id, str(error))
         raise HTTPException(status_code=503, detail="Text search is temporarily unavailable") from error

@@ -40,6 +40,29 @@ class SearchTests(unittest.TestCase):
         self.assertGreaterEqual(response.json()["results"][0]["score"], 0.30)
         embed.assert_not_called()
 
+    def test_arabic_catalogue_titles_are_used_without_embedding(self):
+        cases = [
+            ("شاشة", {}, ["شاشة 32″LED", "حمالة شاشة"]),
+            ("تلفزيون", {"locale": "ar-PS"}, ["تلفزيون 50″ SMART"]),
+        ]
+        for phrase, options, titles in cases:
+            with self.subTest(phrase=phrase):
+                def catalogue(url, *, params, **kwargs):
+                    self.assertEqual(params, {"name": phrase, "limit": 12, "locale": "ar"})
+                    products = [
+                        {"id": index, "sku": str(index), "name": title}
+                        for index, title in enumerate(reversed(titles), start=1)
+                    ]
+                    return httpx.Response(200, json={"data": products}, request=httpx.Request("GET", url))
+
+                with (patch.object(tenants, "lookup", return_value=self.tenant),
+                      patch("imagesearch.catalog.httpx.get", side_effect=catalogue),
+                      patch.object(text_search.text_embedding, "embed") as embed):
+                    response = self.request(phrase, **options)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual([row["title"] for row in response.json()["results"]], titles)
+                embed.assert_not_called()
+
     def test_ignored_title_filter_uses_only_this_tenants_text_collection(self):
         products = [{"id": 1, "sku": "shirt", "name": "قميص"}]
         alias = text_search.collection_name(self.tenant.ai_tenant_id)

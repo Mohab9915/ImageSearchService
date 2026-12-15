@@ -10,9 +10,13 @@ from __future__ import annotations
 
 import os
 import sys
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import main as service  # noqa: E402
 from imagesearch import results  # noqa: E402
 
 FAILURES = []
@@ -46,16 +50,47 @@ def categorised_hit(sku, score, category):
 
 
 def main() -> int:
-    print("Similar results stay in the top match's product category")
-    matches = results.same_category_as_first([
+    print("A confident image match anchors category expansion")
+    candidates = [
         categorised_hit("DRESS-1", 0.8, 10),
-        categorised_hit("DRESS-2", 0.7, 10),
-        categorised_hit("IRON-3", 0.6, 20),
-    ])
-    check("cross-category result removed", [m["payload"]["sku"] for m in matches],
-          ["DRESS-1", "DRESS-2"])
-    check("missing category metadata preserves results",
-          len(results.same_category_as_first([hit("A-1", 0.8), hit("B-2", 0.7)])), 2)
+        categorised_hit("SHIRT-4", 0.75, 30),
+        categorised_hit("IRON-3", 0.65, 20),
+        categorised_hit("DRESS-2", 0.6, 10),
+    ]
+    expected = ["DRESS-1", "SHIRT-4", "DRESS-2"]
+    matches = results.with_similar_matches(candidates, 0.68)
+    check("only weaker results need to share a category",
+          [m["payload"]["sku"] for m in matches], expected)
+    check("weak hits alone cannot anchor results",
+          results.with_similar_matches(candidates[2:], 0.68), [])
+    matches = results.with_similar_matches([
+        hit("A-1", 0.8),
+        hit("B-2", 0.55),
+    ], 0.68)
+    check("missing category metadata keeps only confident matches",
+          [m["payload"]["sku"] for m in matches], ["A-1"])
+
+    with (patch.object(service, "API_TOKEN", "test-token"),
+          patch.object(service.bootstrap, "resolve") as resolve,
+          patch.object(service.embedding, "embed_image_bytes", return_value=[0.1]),
+          patch.object(service.embedding, "embed_image_url", return_value=[0.1]),
+          patch.object(service.qdrant, "search", return_value=candidates) as search):
+        resolve.return_value.indexed = True
+        resolve.return_value.collection = "test-images"
+        client = TestClient(service.app, headers={"Authorization": "Bearer test-token"})
+        body = {"ai_tenant_id": "tn_1_2"}
+        upload = {"file": ("photo.jpg", b"test-photo", "image/jpeg")}
+        by_url = client.post("/search", json={**body, "image_url": "https://example.com/photo.jpg"})
+        by_upload = client.post("/search/upload", data=body, files=upload)
+        for response in [by_url, by_upload]:
+            check("image endpoint returns 200", response.status_code, 200)
+            check("image endpoint filters weak cross-category hits",
+                  [row["sku"] for row in response.json()["results"]], expected)
+        check("shared Qdrant query includes similar candidates", search.call_args.args,
+              ("test-images", [0.1], 48, service.SIMILAR_SCORE_THRESHOLD))
+        search.return_value = candidates[2:]
+        response = client.post("/search/upload", data=body, files=upload)
+        check("upload with only weak hits returns no products", response.json()["results"], [])
 
     print("One row per product")
     rows = results.best_per_product([
