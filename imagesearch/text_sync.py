@@ -26,7 +26,7 @@ def _batches(values: list[T], size: int) -> Iterator[list[T]]:
 
 
 def document_point(alias: str, product_id: str, document: str, payload: dict) -> tuple[str, tuple[str, dict]]:
-    payload = {**payload, "document_hash": hashlib.sha256(document.encode()).hexdigest()}
+    payload = {**payload, "text_document": document, "document_hash": hashlib.sha256(document.encode()).hexdigest()}
     serialized = json.dumps(payload, sort_keys=True, ensure_ascii=False)
     payload["payload_hash"] = hashlib.sha256(serialized.encode()).hexdigest()
     point_id = str(uuid5(NAMESPACE_URL, f"{alias}:{product_id}"))
@@ -44,6 +44,7 @@ def _catalogue(tenant: tenants.Tenant, alias: str) -> dict[str, tuple[str, dict]
         seen.add(str(product_id))
 
         payload = text_search.product_payload(product, tenant)
+        payload["text_categories"] = text_search.product_categories(product)
         document = text_search.product_document(product, payload["title"])
         if not document:
             continue

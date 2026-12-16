@@ -28,10 +28,12 @@ print('siglip cached')"
 
 COPY imagesearch/config.py /tmp/imagesearch_config.py
 RUN PYTHONPATH=/tmp python -c "\
-from transformers import AutoModel, AutoTokenizer;\
-from imagesearch_config import TEXT_MODEL, TEXT_MODEL_REVISION;\
+from transformers import AutoModel, AutoModelForSequenceClassification, AutoTokenizer;\
+from imagesearch_config import TEXT_MODEL, TEXT_MODEL_REVISION, TEXT_RERANK_MODEL, TEXT_RERANK_REVISION;\
 AutoTokenizer.from_pretrained(TEXT_MODEL, revision=TEXT_MODEL_REVISION);\
 AutoModel.from_pretrained(TEXT_MODEL, revision=TEXT_MODEL_REVISION, use_safetensors=True);\
+AutoTokenizer.from_pretrained(TEXT_RERANK_MODEL, revision=TEXT_RERANK_REVISION);\
+AutoModelForSequenceClassification.from_pretrained(TEXT_RERANK_MODEL, revision=TEXT_RERANK_REVISION, use_safetensors=True);\
 print('text model cached')"
 
 ENV HF_HUB_OFFLINE=1

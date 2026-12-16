@@ -28,7 +28,10 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from imagesearch import bootstrap, embedding, events, qdrant, results, tenants, text_embedding, text_search
+from imagesearch import (
+    bootstrap, embedding, events, qdrant, results, tenants, text_embedding,
+    text_query, text_requirements, text_search,
+)
 from imagesearch.config import (
     API_TOKEN, DEFAULT_LIMIT, DEFAULT_SCORE_THRESHOLD, MAX_UPLOAD_BYTES,
     QDRANT_URL, RATE_LIMIT_PER_MINUTE, SIGLIP_MODEL, SIMILAR_SCORE_THRESHOLD, TEXT_MODEL,
@@ -355,7 +358,14 @@ def search_by_text(body: TextSearchRequest) -> Dict[str, Any]:
         collection = resolution.collection
     rows = (results.best_per_product(hits, body.limit) if body.collapse_by_product
             else [results.to_row(hit) for hit in hits][:body.limit])
-    return {"ai_tenant_id": body.ai_tenant_id, "collection": collection, "count": len(rows), "results": rows}
+    response = {"ai_tenant_id": body.ai_tenant_id, "collection": collection, "count": len(rows), "results": rows}
+    if not rows and (requirements := text_requirements.parse(text_query.intent(phrase))):
+        if requirements.unsupported:
+            response["requirements_status"] = "unverified_requirements"
+            response["unverified_requirements"] = list(requirements.unsupported)
+        else:
+            response["requirements_status"] = "no_confirmed_match"
+    return response
 
 
 @app.get("/collections", dependencies=[Depends(require_token)])

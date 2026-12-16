@@ -38,6 +38,8 @@ VECTOR_SIZE = int(os.environ.get("VECTOR_SIZE", "768"))
 TEXT_MODEL = "intfloat/multilingual-e5-small"
 TEXT_MODEL_REVISION = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
 TEXT_VECTOR_SIZE = 384
+TEXT_RERANK_MODEL = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
+TEXT_RERANK_REVISION = "1427fd652930e4ba29e8149678df786c240d8825"
 TEXT_MIN_SIMILARITY = float(os.environ.get("TEXT_MIN_SIMILARITY", "0.86"))
 TEXT_FOLLOW_INTERVAL = float(os.environ.get("TEXT_FOLLOW_INTERVAL", "60"))
 

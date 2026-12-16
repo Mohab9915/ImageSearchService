@@ -130,6 +130,7 @@ def _image_documents(
         document = text_search.product_document(product, title)
         if document:
             fields = {key: payload.get(key) for key in _RESULT_FIELDS}
+            fields["text_categories"] = text_search.product_categories(product)
             point_id, item = text_sync.document_point(alias, product_id, document, fields)
             documents[point_id] = item
     return documents

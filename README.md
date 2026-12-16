@@ -130,13 +130,33 @@ takes many minutes.
 ## Text search and catalogue sync
 
 `POST /search/text` checks the tenant's Laravel product names first and verifies
-matched titles locally. If that returns no eligible results, it searches text
-embeddings in Qdrant. Both paths return the existing search result fields.
-Title scores reflect token matching. Semantic scores are cosine similarity,
-subject to `TEXT_MIN_SIMILARITY` (default `0.86`) and the caller's threshold.
-Calibrate this floor on actual merchant queries.
+matched titles locally. For recognized product-type searches such as TV and
+screen, the title shortcut also checks the main product type. Common English
+clothing searches such as dress and jeans also look up Arabic catalogue terms.
+For other queries, search uses multilingual embeddings to
+select plausible Laravel categories. Results from those categories, individual
+query words, and the Qdrant text index form the candidate pool. Category
+embeddings are refreshed on demand after five minutes.
 
-The Docker build caches the pinned multilingual E5 model. It encodes catalogue
+The multilingual reranker scores both the candidate title and the available
+catalogue evidence, including category names and descriptions. Search uses
+equivalent Arabic and English product phrases for lookup and excludes candidates
+that fail supported explicit requirements, including screen sizes, compatible
+mount ranges, washer capacities, and features the shopper wants to exclude.
+The service prioritizes confirmed matches for these requirements. A missing
+specification does not count as confirmation.
+The parser preserves explicit alternatives and inclusive or exclusive numeric
+bounds, including excluded values inside a range. It also checks panel type,
+HDMI presence and port count, operating system, steam, and spin speed
+where those specs are relevant. Empty responses for recognized requirements
+include `requirements_status`. When a recognized request contains an unsupported
+explicit clause, the response also lists it in `unverified_requirements`.
+It returns candidates above its relevance floor and the caller's
+`score_threshold`. `TEXT_MIN_SIMILARITY` (default `0.86`) sets the cosine
+similarity floor for category selection and Qdrant candidate retrieval. Title
+matches retain their existing token-match scores.
+
+The Docker build caches both pinned multilingual text models. E5 encodes catalogue
 documents as passages and transcribed requests as queries. Workers load it on
 their first semantic lookup, or at startup with `TEXT_WARMUP_ON_START=true`.
 Run the sync command in the service image with its `DATABASE_URL` and Qdrant

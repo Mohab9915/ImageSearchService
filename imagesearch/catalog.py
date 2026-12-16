@@ -30,7 +30,7 @@ MAX_PAGES = int(os.environ.get("PULL_MAX_PAGES", "2000"))
 
 
 class CatalogClient:
-    """The products half of the chatbot's LaravelClient, and nothing else."""
+    """Read products and categories from a tenant's Laravel catalogue."""
 
     def __init__(self, base_url: str, api_token: str, ai_tenant_id: str = ""):
         self.base_url = (base_url or "").rstrip("/")
@@ -53,18 +53,47 @@ class CatalogClient:
         resp.raise_for_status()
         return resp.json()
 
-    def search_products(self, phrase: str, *, limit: int, locale: str | None = None) -> list[dict]:
-        params = {"name": phrase, "limit": limit}
+    def search_products(
+        self, phrase: str, *, limit: int, locale: str | None = None, category_id: int | None = None,
+    ) -> list[dict]:
+        params = {"limit": limit}
+        if phrase:
+            params["name"] = phrase
+        if category_id is not None:
+            params["category_id"] = category_id
         if locale:
             params["locale"] = locale
-        response = httpx.get(
-            f"{self.base_url}/products",
-            params=params,
-            headers=self._headers(),
-            timeout=httpx.Timeout(3.0),
-        )
-        response.raise_for_status()
-        return _items(response.json())
+        return list(self._search_pages("products", params, limit))
+
+    def search_categories(self) -> list[dict]:
+        return list(self._search_pages("categories", {}, None))
+
+    def _search_pages(self, endpoint: str, params: dict, limit: int | None) -> Iterator[dict]:
+        remaining = limit
+        deadline = time.monotonic() + 4.0
+        for page in range(1, MAX_PAGES + 1):
+            timeout = deadline - time.monotonic()
+            if timeout <= 0:
+                raise httpx.ReadTimeout(f"{endpoint} search exceeded its time budget")
+            response = httpx.get(
+                f"{self.base_url}/{endpoint}",
+                params={**params, "page": page} if page > 1 else params,
+                headers=self._headers(), timeout=min(3.0, timeout),
+            )
+            response.raise_for_status()
+            data = response.json()
+            items = _items(data)
+            yield from items[:remaining]
+            if remaining is not None:
+                remaining -= len(items)
+                if remaining <= 0:
+                    return
+            meta = data.get("meta") if isinstance(data, dict) else None
+            last_page = _page_number(meta.get("last_page")) if isinstance(meta, dict) else None
+            if not items or last_page is None or page >= last_page:
+                return
+            if _page_number(meta.get("current_page")) != page:
+                raise ValueError(f"Unexpected page number for {endpoint}")
 
     def product_total(self) -> Optional[int]:
         response = httpx.get(

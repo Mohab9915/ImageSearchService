@@ -4,9 +4,12 @@ from __future__ import annotations
 import logging
 from threading import Lock
 
-from imagesearch.config import TEXT_MODEL, TEXT_MODEL_REVISION, TEXT_VECTOR_SIZE
+from imagesearch.config import (
+    TEXT_MODEL, TEXT_MODEL_REVISION, TEXT_RERANK_MODEL, TEXT_RERANK_REVISION, TEXT_VECTOR_SIZE,
+)
 
 _model_and_tokenizer = None
+_ranker_and_tokenizer = None
 _load_lock = Lock()
 _inference_lock = Lock()
 logger = logging.getLogger(__name__)
@@ -37,6 +40,41 @@ def get_model():
                 raise RuntimeError("Text model dimension does not match the text index")
             _model_and_tokenizer = model, tokenizer
         return _model_and_tokenizer
+
+
+def get_ranker():
+    global _ranker_and_tokenizer
+    with _load_lock:
+        if _ranker_and_tokenizer is None:
+            from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+            tokenizer = AutoTokenizer.from_pretrained(TEXT_RERANK_MODEL, revision=TEXT_RERANK_REVISION)
+            model = AutoModelForSequenceClassification.from_pretrained(
+                TEXT_RERANK_MODEL, revision=TEXT_RERANK_REVISION, use_safetensors=True,
+            ).eval()
+            _ranker_and_tokenizer = model, tokenizer
+        return _ranker_and_tokenizer
+
+
+def rank(phrase: str, documents: list[str]) -> list[float]:
+    if not documents:
+        return []
+    import torch
+
+    model, tokenizer = get_ranker()
+    scores = []
+    with _inference_lock, torch.inference_mode():
+        for start in range(0, len(documents), 16):
+            batch = documents[start:start + 16]
+            inputs = tokenizer(
+                [phrase] * len(batch), batch,
+                padding=True, truncation=True, max_length=256, return_tensors="pt",
+            )
+            logits = model(**inputs).logits.squeeze(-1)
+            if logits.shape != (len(batch),) or not torch.isfinite(logits).all():
+                raise RuntimeError("Text reranker returned invalid scores")
+            scores.extend(logits.sigmoid().tolist())
+    return scores
 
 
 def embed(texts: list[str], *, query: bool = False) -> list[list[float]]:
