@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import main
-from imagesearch import qdrant, tenants, text_requirements, text_search
+from imagesearch import qdrant, tenants, text_lexicon, text_requirements, text_search
 from imagesearch.catalog import CatalogClient, pull_products
 
 
@@ -22,9 +22,15 @@ class SearchTests(unittest.TestCase):
     def setUp(self):
         text_search._category_vectors.cache_clear()
         self.addCleanup(text_search._category_vectors.cache_clear)
-        titles = patch.object(qdrant, "search_titles", return_value=[])
-        self.search_titles = titles.start()
-        self.addCleanup(titles.stop)
+        text_lexicon._cache.clear()
+        self.indexed = []
+        for name, stub in (
+            ("scroll_payloads", lambda index, fields: list(enumerate(self.indexed))),
+            ("payloads", lambda index, ids: {point_id: self.indexed[point_id] for point_id in ids}),
+        ):
+            patcher = patch.object(qdrant, name, side_effect=stub)
+            setattr(self, name, patcher.start())
+            self.addCleanup(patcher.stop)
 
     def request(self, query: str, **options):
         with patch.object(main, "API_TOKEN", "test-token"):
@@ -118,11 +124,11 @@ class SearchTests(unittest.TestCase):
         embed.assert_not_called()
 
     def test_indexed_titles_are_used_when_catalogue_times_out(self):
-        self.search_titles.side_effect = lambda index, phrase: [
+        self.indexed = [
             {"product_id": 1, "sku": "set", "title": "طقم مع بلوزة"},
             {"product_id": 2, "sku": "blouse", "title": "بلوزة مشجرة"},
             {"product_id": 3, "sku": "shirt", "title": "قميص"},
-        ] if phrase in ("بلوزة", "بلوزه") else []
+        ]
         for query in ("بلوزة", "بلوزه", "بدي بلوزة", "بدي بلوزه"):
             with (self.subTest(query=query),
                   patch.object(tenants, "lookup", return_value=self.tenant),
@@ -138,7 +144,7 @@ class SearchTests(unittest.TestCase):
         hijab = {"id": 1, "sku": "hijab", "name": "حجاب"}
         abaya = {"id": 2, "sku": "abaya", "name": "عباية مع حجاب"}
         indexed = {"product_id": 3, "sku": "set", "title": "طقم مع حجاب"}
-        self.search_titles.return_value = [{"product_id": 1, "sku": "hijab", "title": "حجاب"}, indexed]
+        self.indexed = [{"product_id": 1, "sku": "hijab", "title": "حجاب"}, indexed]
         catalogue = {"ar": [hijab], "en": [hijab, abaya]}
         cases = ((6, ["hijab", "abaya", "set"]), (2, ["hijab", "abaya"]))
         for limit, expected in cases:
@@ -150,7 +156,7 @@ class SearchTests(unittest.TestCase):
             self.assertEqual([row["sku"] for row in response.json()["results"]], expected)
 
     def test_one_failed_language_or_index_keeps_other_results(self):
-        self.search_titles.side_effect = RuntimeError("offline")
+        self.scroll_payloads.side_effect = RuntimeError("offline")
 
         def catalogue(phrase, *, limit, locale):
             if locale == "ar":
@@ -260,6 +266,56 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(response.json()["requirements_status"], "unverified_requirements")
         self.assertEqual(response.json()["unverified_requirements"], ["dolby atmos"])
         embed.assert_not_called()
+
+
+class LexiconTests(unittest.TestCase):
+    titles = ["جرابات", "جرابين شتوي", "طقم تنورة وجرابات", "جوارب ملونة", "بلوزة مشجرة", "فستان سهرة",
+              "بنطلون جينز", "حقيبة كتف", "فيست صوف", "عطر رجالي", "بلد", "TV 50"]
+
+    def found(self, phrase):
+        lexicon = text_lexicon.Lexicon(self.titles)
+        return {self.titles[position] for position in lexicon.search(phrase)}
+
+    def test_word_forms_and_misspellings_find_the_same_products(self):
+        socks = set(self.titles[:4])
+        cases = {
+            "جربات": socks, "جرابات": socks, "جوارب": socks, "الجرابات": socks,
+            "بلايز": {"بلوزة مشجرة"}, "بلوزات": {"بلوزة مشجرة"}, "بلوزه": {"بلوزة مشجرة"},
+            "فساتين": {"فستان سهرة"}, "بناطيل": {"بنطلون جينز"}, "حقائب": {"حقيبة كتف"},
+            "عطور": {"عطر رجالي"}, "حقائب كتف": {"حقيبة كتف"},
+        }
+        for phrase, expected in cases.items():
+            with self.subTest(phrase=phrase):
+                self.assertEqual(self.found(phrase), expected)
+
+    def test_absent_products_return_nothing(self):
+        for phrase in ("ثلاجة", "سيارة", "بدلة", "بلوزة شتوي", "60"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(self.found(phrase), set())
+
+    def test_real_words_are_not_corrected_into_other_products(self):
+        pairs = (("كلور", "كولر"), ("بدلة", "بلد"), ("جبنة", "جنب"), ("فيست", "فستان"), ("عصير", "عصارة"),
+                 ("شوفان", "شيفون"), ("كراسي", "كروس"), ("ستائر", "سترة"), ("شورت", "للشوربة"), ("اقلام", "اقسام"),
+                 ("ممسحة", "مملحة"), ("سشوار", "سوار"), ("تايمر", "تايجر"))
+        for query, stored in pairs:
+            with self.subTest(query=query, stored=stored):
+                self.assertEqual(text_lexicon.Lexicon([stored]).search(query), {})
+
+    def test_sound_alike_letters_are_corrected(self):
+        for query, stored in (("تلاجة", "ثلاجة"), ("قميس", "قميص"), ("تلفزون", "تلفزيون")):
+            with self.subTest(query=query):
+                self.assertEqual(set(text_lexicon.Lexicon([stored]).search(query)), {0})
+
+    def test_exact_words_rank_above_related_forms(self):
+        self.assertEqual(text_lexicon.Lexicon(self.titles).ranked("جوارب")[0][0], 3)
+
+    def test_common_store_words_rank_above_rare_lookalikes(self):
+        lexicon = text_lexicon.Lexicon(["بليزو شوكولاتة", "طقم مع بلوزة", "بلوزة مشجرة", "بلوزة سادة"])
+        self.assertEqual([position for position, _ in lexicon.ranked("بلايز")], [2, 3, 1])
+
+    def test_category_word_does_not_hide_title_matches(self):
+        lexicon = text_lexicon.Lexicon(["SH-0400", "قميص رسمي"], ["قمصان", ""])
+        self.assertEqual([position for position, _ in lexicon.ranked("قمصان")], [1, 0])
 
 
 class PaginationTests(unittest.TestCase):

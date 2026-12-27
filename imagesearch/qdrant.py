@@ -197,26 +197,33 @@ def search(
         return []
 
 
-def search_titles(collection_name: str, phrase: str, limit: int = 256) -> List[Dict[str, Any]]:
-    must = []
-    for word in phrase.split():
-        spellings = {word, re.sub(r"ة\b", "ه", word), re.sub(r"ه\b", "ة", word)}
-        must.append({"should": [{"key": "title", "match": {"text": value}} for value in sorted(spellings)]})
+def _points(path: str, body: Dict[str, Any], timeout: float) -> Any:
     try:
-        response = httpx.post(
-            f"{QDRANT_URL}/collections/{collection_name}/points/scroll",
-            json={
-                "limit": limit,
-                "with_payload": True,
-                "filter": {"must": must},
-            },
-            headers=headers(),
-            timeout=4.0,
-        )
+        response = httpx.post(f"{QDRANT_URL}/collections/{path}", json=body, headers=headers(), timeout=timeout)
         response.raise_for_status()
-        return [point["payload"] for point in response.json()["result"]["points"]]
+        return response.json()["result"]
     except httpx.HTTPError as error:
         raise RuntimeError("Could not query the text collection") from error
+
+
+def scroll_payloads(collection_name: str, fields: List[str]) -> List[tuple]:
+    points, offset = [], None
+    while True:
+        body = {"limit": 2000, "with_payload": fields}
+        if offset is not None:
+            body["offset"] = offset
+        page = _points(f"{collection_name}/points/scroll", body, 10.0)
+        points.extend((point["id"], point["payload"]) for point in page["points"])
+        offset = page.get("next_page_offset")
+        if offset is None:
+            return points
+
+
+def payloads(collection_name: str, point_ids: List[Any]) -> Dict[Any, Dict[str, Any]]:
+    if not point_ids:
+        return {}
+    points = _points(f"{collection_name}/points", {"ids": point_ids, "with_payload": True}, 4.0)
+    return {point["id"]: point["payload"] for point in points}
 
 
 # --------------------------------------------------------------- locking

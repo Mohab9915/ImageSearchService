@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 
-from imagesearch import indexer, qdrant, tenants, text_embedding, text_query, text_requirements
+from imagesearch import indexer, qdrant, tenants, text_embedding, text_lexicon, text_query, text_requirements
 from imagesearch.catalog import CatalogClient
 from imagesearch.config import TEXT_MIN_SIMILARITY, TEXT_MODEL_REVISION
 
@@ -150,11 +150,20 @@ def _indexed_title_matches(
     requirements: text_requirements.Requirements | None = None,
 ) -> list[dict]:
     try:
-        payloads = qdrant.search_titles(index, phrase)
+        matches = text_lexicon.matches(index, phrase, max(50, limit))
     except RuntimeError as error:
         logger.warning("Indexed title lookup on %s failed (%s)", index, error)
         return []
-    return _verified_titles(payloads, phrase, limit, threshold, requirements)
+    sizes = text_query.screen_sizes(phrase)
+    hits = []
+    for score, payload in matches:
+        known_sizes = text_query.screen_sizes(payload["title"]) if sizes else set()
+        if score < threshold or (known_sizes and sizes.isdisjoint(known_sizes)):
+            continue
+        if requirements and not requirements.matches(payload):
+            continue
+        hits.append({"payload": payload, "score": score})
+    return hits[:limit]
 
 
 @lru_cache(maxsize=128)
