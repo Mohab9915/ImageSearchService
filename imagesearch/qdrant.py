@@ -197,6 +197,28 @@ def search(
         return []
 
 
+def search_titles(collection_name: str, phrase: str, limit: int = 256) -> List[Dict[str, Any]]:
+    must = []
+    for word in phrase.split():
+        spellings = {word, re.sub(r"ة\b", "ه", word), re.sub(r"ه\b", "ة", word)}
+        must.append({"should": [{"key": "title", "match": {"text": value}} for value in sorted(spellings)]})
+    try:
+        response = httpx.post(
+            f"{QDRANT_URL}/collections/{collection_name}/points/scroll",
+            json={
+                "limit": limit,
+                "with_payload": True,
+                "filter": {"must": must},
+            },
+            headers=headers(),
+            timeout=4.0,
+        )
+        response.raise_for_status()
+        return [point["payload"] for point in response.json()["result"]["points"]]
+    except httpx.HTTPError as error:
+        raise RuntimeError("Could not query the text collection") from error
+
+
 # --------------------------------------------------------------- locking
 # A bootstrap can run for tens of minutes. Two requests arriving in that
 # window -- or two instances of this service behind one Railway load balancer

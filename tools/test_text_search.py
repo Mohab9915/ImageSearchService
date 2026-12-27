@@ -22,6 +22,9 @@ class SearchTests(unittest.TestCase):
     def setUp(self):
         text_search._category_vectors.cache_clear()
         self.addCleanup(text_search._category_vectors.cache_clear)
+        titles = patch.object(qdrant, "search_titles", return_value=[])
+        self.search_titles = titles.start()
+        self.addCleanup(titles.stop)
 
     def request(self, query: str, **options):
         with patch.object(main, "API_TOKEN", "test-token"):
@@ -109,6 +112,23 @@ class SearchTests(unittest.TestCase):
         self.assertEqual([row["sku"] for row in typed.json()["results"]], ["bodysuit"])
         self.assertEqual([call.args[0] for call in products.call_args_list], ["بدي تلفزيون", "تلفزيون", "بدي لايكرا"])
         embed.assert_not_called()
+
+    def test_indexed_titles_are_used_when_catalogue_times_out(self):
+        self.search_titles.side_effect = lambda index, phrase: [
+            {"product_id": 1, "sku": "set", "title": "طقم مع بلوزة"},
+            {"product_id": 2, "sku": "blouse", "title": "بلوزة مشجرة"},
+            {"product_id": 3, "sku": "shirt", "title": "قميص"},
+        ] if phrase in ("بلوزة", "بلوزه") else []
+        for query in ("بلوزة", "بلوزه", "بدي بلوزة", "بدي بلوزه"):
+            with (self.subTest(query=query),
+                  patch.object(tenants, "lookup", return_value=self.tenant),
+                  patch.object(CatalogClient, "search_products", side_effect=httpx.ReadTimeout("test")),
+                  patch.object(qdrant, "collection_info", return_value={"points_count": 3}),
+                  patch.object(text_search.text_embedding, "embed") as embed):
+                response = self.request(query)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual([row["sku"] for row in response.json()["results"]], ["blouse", "set"])
+            embed.assert_not_called()
 
     def test_ignored_title_filter_is_rejected_by_reranker(self):
         products = [{"id": 1, "sku": "shirt", "name": "قميص"}]

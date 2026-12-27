@@ -96,17 +96,26 @@ def _title_matches(
         logger.warning("Title lookup for %s failed (%s)", tenant.ai_tenant_id, type(error).__name__)
         return []
 
-    query_words = text_query.words(phrase)
+    payloads = [
+        _candidate_payload(product, tenant, locale) if requirements else product_payload(product, tenant, locale=locale)
+        for product in products
+        if isinstance(product, dict) and product.get("id") is not None
+    ]
+    return _verified_titles(payloads, phrase, limit, threshold, requirements)
+
+
+def _verified_titles(
+    payloads: list[dict], phrase: str, limit: int, threshold: float,
+    requirements: text_requirements.Requirements | None = None,
+) -> list[dict]:
+    query_words = text_query.words(phrase.replace("ة", "ه"))
     required_words = set(query_words)
     sizes = text_query.screen_sizes(phrase)
     hits = []
-    for product in products:
-        if not isinstance(product, dict) or product.get("id") is None:
-            continue
-        payload = _candidate_payload(product, tenant, locale) if requirements else product_payload(product, tenant, locale=locale)
+    for payload in payloads:
         if requirements and not requirements.matches(payload):
             continue
-        title_words = text_query.words(payload["title"])
+        title_words = text_query.words(payload["title"].replace("ة", "ه"))
         known_sizes = text_query.screen_sizes(payload["title"]) if sizes else set()
         # Some catalogue versions ignore unknown filters. Verify matching
         # tokens locally before accepting the catalogue's candidate list.
@@ -274,6 +283,7 @@ def search(
     alias = text_query.catalogue_alias(intent)
     requirements = text_requirements.parse(intent)
 
+    title_first = not requirements or (requirements.type_only and alias == intent)
     if tenant is not None:
         locale = (locale or "").strip()
         if not locale and any(unicodedata.name(c, "").startswith("ARABIC LETTER") for c in phrase):
@@ -281,7 +291,7 @@ def search(
         locale = locale or tenant.locale
         if locale and locale.replace("_", "-").split("-", 1)[0].lower() == "ar":
             locale = "ar"
-        if not requirements or (requirements.type_only and alias == intent):
+        if title_first:
             hits = _title_matches(tenant, phrase, limit, threshold, locale, requirements)
             if not hits and intent != phrase:
                 hits = _title_matches(tenant, intent, limit, threshold, locale, requirements)
@@ -298,6 +308,13 @@ def search(
     indexed = qdrant.collection_info(index, timeout=3.0, strict=True) is not None
     if not indexed and (tenant is None or not tenant.laravel_base_url):
         return base, []
+
+    if indexed and title_first:
+        for query in dict.fromkeys((phrase, intent)):
+            payloads = qdrant.search_titles(index, query)
+            hits = _verified_titles(payloads, query, limit, threshold, requirements)
+            if hits:
+                return index, hits
 
     try:
         vector, = text_embedding.embed([alias], query=True)
