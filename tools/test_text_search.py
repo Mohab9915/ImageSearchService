@@ -57,7 +57,8 @@ class SearchTests(unittest.TestCase):
         for phrase, options, titles, accessories in cases:
             with self.subTest(phrase=phrase):
                 def catalogue(url, *, params, **kwargs):
-                    self.assertEqual(params, {"name": phrase, "limit": 12, "locale": "ar"})
+                    self.assertIn(params["locale"], ("ar", "en"))
+                    self.assertEqual((params["name"], params["limit"]), (phrase, 12))
                     products = [
                         {"id": index, "sku": str(index), "name": title}
                         for index, title in enumerate([*accessories, *titles], start=1)
@@ -103,14 +104,17 @@ class SearchTests(unittest.TestCase):
     def test_spoken_prefix_is_removed_only_after_original_title_lookup(self):
         tv = {"id": 1, "sku": "tv", "name": "تلفزيون SMART"}
         bodysuit = {"id": 2, "sku": "bodysuit", "name": "بدي لايكرا"}
+        catalogue = {"تلفزيون": [tv], "بدي لايكرا": [bodysuit]}
         with (patch.object(tenants, "lookup", return_value=self.tenant),
-              patch.object(CatalogClient, "search_products", side_effect=[[], [tv], [bodysuit]]) as products,
+              patch.object(CatalogClient, "search_products",
+                           side_effect=lambda phrase, **options: catalogue.get(phrase, [])) as products,
               patch.object(text_search.text_embedding, "embed") as embed):
             spoken = self.request("بدي تلفزيون")
             typed = self.request("بدي لايكرا")
         self.assertEqual([row["sku"] for row in spoken.json()["results"]], ["tv"])
         self.assertEqual([row["sku"] for row in typed.json()["results"]], ["bodysuit"])
-        self.assertEqual([call.args[0] for call in products.call_args_list], ["بدي تلفزيون", "تلفزيون", "بدي لايكرا"])
+        self.assertEqual([call.args[0] for call in products.call_args_list],
+                         ["بدي تلفزيون"] * 2 + ["تلفزيون"] * 2 + ["بدي لايكرا"] * 2)
         embed.assert_not_called()
 
     def test_indexed_titles_are_used_when_catalogue_times_out(self):
@@ -129,6 +133,34 @@ class SearchTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual([row["sku"] for row in response.json()["results"]], ["blouse", "set"])
             embed.assert_not_called()
+
+    def test_arabic_english_and_indexed_titles_are_combined(self):
+        hijab = {"id": 1, "sku": "hijab", "name": "حجاب"}
+        abaya = {"id": 2, "sku": "abaya", "name": "عباية مع حجاب"}
+        indexed = {"product_id": 3, "sku": "set", "title": "طقم مع حجاب"}
+        self.search_titles.return_value = [{"product_id": 1, "sku": "hijab", "title": "حجاب"}, indexed]
+        catalogue = {"ar": [hijab], "en": [hijab, abaya]}
+        cases = ((6, ["hijab", "abaya", "set"]), (2, ["hijab", "abaya"]))
+        for limit, expected in cases:
+            with (self.subTest(limit=limit),
+                  patch.object(tenants, "lookup", return_value=self.tenant),
+                  patch.object(CatalogClient, "search_products",
+                               side_effect=lambda phrase, *, limit, locale: catalogue[locale])):
+                response = self.request("حجاب", limit=limit)
+            self.assertEqual([row["sku"] for row in response.json()["results"]], expected)
+
+    def test_one_failed_language_or_index_keeps_other_results(self):
+        self.search_titles.side_effect = RuntimeError("offline")
+
+        def catalogue(phrase, *, limit, locale):
+            if locale == "ar":
+                raise httpx.ReadTimeout("test")
+            return [{"id": 2, "sku": "abaya", "name": "عباية مع حجاب"}]
+
+        with (patch.object(tenants, "lookup", return_value=self.tenant),
+              patch.object(CatalogClient, "search_products", side_effect=catalogue)):
+            response = self.request("حجاب")
+        self.assertEqual([row["sku"] for row in response.json()["results"]], ["abaya"])
 
     def test_ignored_title_filter_is_rejected_by_reranker(self):
         products = [{"id": 1, "sku": "shirt", "name": "قميص"}]

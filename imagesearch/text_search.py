@@ -90,17 +90,23 @@ def _title_matches(
     if not tenant.laravel_base_url:
         return []
     client = CatalogClient(tenant.laravel_base_url, tenant.laravel_token, tenant.ai_tenant_id)
-    try:
-        products = client.search_products(phrase, limit=min(100, max(12, limit * 2)), locale=locale)
-    except (httpx.HTTPError, ValueError, TypeError) as error:
-        logger.warning("Title lookup for %s failed (%s)", tenant.ai_tenant_id, type(error).__name__)
-        return []
-
-    payloads = [
-        _candidate_payload(product, tenant, locale) if requirements else product_payload(product, tenant, locale=locale)
-        for product in products
-        if isinstance(product, dict) and product.get("id") is not None
-    ]
+    jobs = {
+        language: _catalogue_requests.submit(
+            client.search_products, phrase, limit=min(100, max(12, limit * 2)), locale=language,
+        )
+        for language in dict.fromkeys((locale, "ar", "en")) if language
+    }
+    build = _candidate_payload if requirements else product_payload
+    payloads = []
+    for language, job in jobs.items():
+        try:
+            payloads.extend(
+                build(product, tenant, locale=language)
+                for product in job.result()
+                if isinstance(product, dict) and product.get("id") is not None
+            )
+        except (httpx.HTTPError, ValueError, TypeError) as error:
+            logger.warning("Title lookup for %s failed (%s)", tenant.ai_tenant_id, type(error).__name__)
     return _verified_titles(payloads, phrase, limit, threshold, requirements)
 
 
@@ -129,7 +135,26 @@ def _verified_titles(
             starts_with_query = title_words[:len(query_words)] == query_words
             hits.append((score, starts_with_query, {"payload": payload, "score": score}))
     hits.sort(key=lambda hit: (hit[0], hit[1]), reverse=True)
-    return [hit for _, _, hit in hits[:limit]]
+    return _unique_products([hit for _, _, hit in hits])[:limit]
+
+
+def _unique_products(hits: list[dict]) -> list[dict]:
+    unique = {}
+    for hit in hits:
+        unique.setdefault(str(hit["payload"].get("product_id")), hit)
+    return list(unique.values())
+
+
+def _indexed_title_matches(
+    index: str, phrase: str, limit: int, threshold: float,
+    requirements: text_requirements.Requirements | None = None,
+) -> list[dict]:
+    try:
+        payloads = qdrant.search_titles(index, phrase)
+    except RuntimeError as error:
+        logger.warning("Indexed title lookup on %s failed (%s)", index, error)
+        return []
+    return _verified_titles(payloads, phrase, limit, threshold, requirements)
 
 
 @lru_cache(maxsize=128)
@@ -291,13 +316,6 @@ def search(
         locale = locale or tenant.locale
         if locale and locale.replace("_", "-").split("-", 1)[0].lower() == "ar":
             locale = "ar"
-        if title_first:
-            hits = _title_matches(tenant, phrase, limit, threshold, locale, requirements)
-            if not hits and intent != phrase:
-                hits = _title_matches(tenant, intent, limit, threshold, locale, requirements)
-            if hits:
-                original = tenants.collection_on_page(tenant.page_id) if tenant.page_id else None
-                return original or base, hits
     elif qdrant.collection_info(base, timeout=3.0, strict=True) is None:
         return None, []
 
@@ -305,16 +323,21 @@ def search(
         return base, []
 
     index = collection_name(ai_tenant_id)
+    if title_first:
+        for query in dict.fromkeys((phrase, intent)):
+            live = _title_matches(tenant, query, limit, threshold, locale, requirements) if tenant else []
+            hits = live
+            if len(live) < limit:
+                hits = _unique_products(
+                    live + _indexed_title_matches(index, query, limit, threshold, requirements)
+                )[:limit]
+            if hits:
+                original = tenants.collection_on_page(tenant.page_id) if live and tenant.page_id else None
+                return (original or base) if live else index, hits
+
     indexed = qdrant.collection_info(index, timeout=3.0, strict=True) is not None
     if not indexed and (tenant is None or not tenant.laravel_base_url):
         return base, []
-
-    if indexed and title_first:
-        for query in dict.fromkeys((phrase, intent)):
-            payloads = qdrant.search_titles(index, query)
-            hits = _verified_titles(payloads, query, limit, threshold, requirements)
-            if hits:
-                return index, hits
 
     try:
         vector, = text_embedding.embed([alias], query=True)
