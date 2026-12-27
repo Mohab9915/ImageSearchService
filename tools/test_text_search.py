@@ -276,10 +276,10 @@ class LexiconTests(unittest.TestCase):
         lexicon = text_lexicon.Lexicon(self.titles)
         return {self.titles[position] for position in lexicon.search(phrase)}
 
-    def test_word_forms_and_misspellings_find_the_same_products(self):
+    def test_word_forms_find_the_same_products(self):
         socks = set(self.titles[:4])
         cases = {
-            "جربات": socks, "جرابات": socks, "جوارب": socks, "الجرابات": socks,
+            "جرابات": socks, "جوارب": socks, "الجرابات": socks,
             "بلايز": {"بلوزة مشجرة"}, "بلوزات": {"بلوزة مشجرة"}, "بلوزه": {"بلوزة مشجرة"},
             "فساتين": {"فستان سهرة"}, "بناطيل": {"بنطلون جينز"}, "حقائب": {"حقيبة كتف"},
             "عطور": {"عطر رجالي"}, "حقائب كتف": {"حقيبة كتف"},
@@ -293,18 +293,14 @@ class LexiconTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertEqual(self.found(phrase), set())
 
-    def test_real_words_are_not_corrected_into_other_products(self):
+    def test_similar_words_do_not_match_other_products(self):
         pairs = (("كلور", "كولر"), ("بدلة", "بلد"), ("جبنة", "جنب"), ("فيست", "فستان"), ("عصير", "عصارة"),
                  ("شوفان", "شيفون"), ("كراسي", "كروس"), ("ستائر", "سترة"), ("شورت", "للشوربة"), ("اقلام", "اقسام"),
-                 ("ممسحة", "مملحة"), ("سشوار", "سوار"), ("تايمر", "تايجر"))
+                 ("ممسحة", "مملحة"), ("سشوار", "سوار"), ("تايمر", "تايجر"),
+                 ("شاشه", "شايش"), ("شاشة", "شايش"), ("سهاره", "سياره"), ("قرفة", "قرافة"), ("حلاقة", "حلقة"))
         for query, stored in pairs:
             with self.subTest(query=query, stored=stored):
                 self.assertEqual(text_lexicon.Lexicon([stored]).search(query), {})
-
-    def test_sound_alike_letters_are_corrected(self):
-        for query, stored in (("تلاجة", "ثلاجة"), ("قميس", "قميص"), ("تلفزون", "تلفزيون")):
-            with self.subTest(query=query):
-                self.assertEqual(set(text_lexicon.Lexicon([stored]).search(query)), {0})
 
     def test_exact_words_rank_above_related_forms(self):
         self.assertEqual(text_lexicon.Lexicon(self.titles).ranked("جوارب")[0][0], 3)

@@ -130,8 +130,8 @@ takes many minutes.
 ## Text search and catalogue sync
 
 Queries are matched against each store's own title and category words, including
-Arabic plurals, attached prefixes and common misspellings. `arabic_words.txt.gz`
-lists known Arabic words so real words are not corrected. It is derived from
+Arabic plurals and attached prefixes. `arabic_words.txt.gz` lists known Arabic
+words so an initial letter is not mistaken for a prefix. It is derived from
 [wordfreq](https://github.com/rspeer/wordfreq) data (CC BY-SA 4.0) and rebuilt
 with `python tools/build_arabic_words.py`.
 
