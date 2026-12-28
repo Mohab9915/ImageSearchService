@@ -64,7 +64,8 @@ class SearchTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 def catalogue(url, *, params, **kwargs):
                     self.assertIn(params["locale"], ("ar", "en"))
-                    self.assertEqual((params["name"], params["limit"]), (phrase, 12))
+                    self.assertIn(params["name"], (phrase, phrase.replace("ة", "ه")))
+                    self.assertEqual(params["limit"], 12)
                     products = [
                         {"id": index, "sku": str(index), "name": title}
                         for index, title in enumerate([*accessories, *titles], start=1)
@@ -154,6 +155,37 @@ class SearchTests(unittest.TestCase):
                                side_effect=lambda phrase, *, limit, locale: catalogue[locale])):
                 response = self.request("حجاب", limit=limit)
             self.assertEqual([row["sku"] for row in response.json()["results"]], expected)
+
+    def test_catalogue_is_searched_with_both_final_letter_spellings(self):
+        products = {"شاشة": [{"id": 1, "sku": "screen", "name": "شاشة 55"}],
+                    "بلوزه": [{"id": 2, "sku": "blouse", "name": "بلوزه سادة"}]}
+        for query, expected in (("شاشه", "screen"), ("شاشة", "screen"), ("بلوزة", "blouse"), ("بلوزه", "blouse")):
+            with (self.subTest(query=query),
+                  patch.object(tenants, "lookup", return_value=self.tenant),
+                  patch.object(CatalogClient, "search_products",
+                               side_effect=lambda phrase, **options: products.get(phrase, []))):
+                response = self.request(query)
+            self.assertEqual([row["sku"] for row in response.json()["results"]], [expected])
+
+    def test_hidden_characters_and_punctuation_do_not_hide_products(self):
+        products = {"صوبة": [{"id": 1, "sku": "heater", "name": "صوبة غاز"}]}
+        for query in ("\u200fصوبة", "صوبة\u200f", "\u2067صوبة\u2069", '"صوبة"', "صُوبةً", "صوبة.", "صوبة؟", "صوبه.", "بدي صوبه،"):
+            with (self.subTest(query=ascii(query)),
+                  patch.object(tenants, "lookup", return_value=self.tenant),
+                  patch.object(CatalogClient, "search_products",
+                               side_effect=lambda phrase, **options: products.get(phrase, []))):
+                response = self.request(query)
+            self.assertEqual([row["sku"] for row in response.json()["results"]], ["heater"])
+
+    def test_monitor_mounts_are_not_screens(self):
+        products = [{"id": 1, "sku": "screen", "name": "Smart Screen 55"},
+                    {"id": 2, "sku": "mount", "name": "Mobile Monitor Mount"}]
+        for query in ("شاشة", "شاشه"):
+            with (self.subTest(query=query),
+                  patch.object(tenants, "lookup", return_value=self.tenant),
+                  patch.object(CatalogClient, "search_products", return_value=products)):
+                response = self.request(query)
+            self.assertEqual([row["sku"] for row in response.json()["results"]], ["screen"])
 
     def test_one_failed_language_or_index_keeps_other_results(self):
         self.scroll_payloads.side_effect = RuntimeError("offline")

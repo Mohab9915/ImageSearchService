@@ -66,7 +66,7 @@ _FEATURES = {
     "fixed": r"\b(?:fixed|ثابت[ةه]?)\b",
 }
 _TYPES = {
-    "mount": r"\b(?:wall mount|wall bracket|tilting mount|tv (?:wall )?(?:mount|bracket)|(?:حامل|حمالة) (?:شاشة|تلفزيون))\b",
+    "mount": r"\b(?:wall mount|wall bracket|tilting mount|(?:tv|monitor|screen|display) (?:wall )?(?:mount|bracket)|(?:حامل|حمالة) (?:شاشة|تلفزيون))\b",
     "stand": r"\b(?:tv stand|television stand|طاولة (?:شاشة|تلفزيون))\b",
     "tv_remote": r"^(?:ريموت|جهاز تحكم|(?:tv )?remote(?: control)?)\b",
     "receiver_device": r"^(?:رسيفر|ريسيفر|(?:digital )?receiver|set top box)\b",

@@ -32,6 +32,18 @@ def words(value: str) -> list[str]:
     return re.findall(r"[^\W_]+", value)
 
 
+def clean(phrase: str) -> str:
+    value = unicodedata.normalize("NFC", phrase).replace("ـ", "")
+    value = "".join(c for c in value if unicodedata.category(c) not in ("Mn", "Cf"))
+    value = re.sub(r"[.,،؛;:!?؟…]+(?=\s|$)", "", value)
+    value = re.sub(r"^[\"'«»“”‘’\s]+|(?<!\d)[\"'«»“”‘’\s]+$", "", value)
+    return " ".join(value.split())
+
+
+def with_taa(phrase: str) -> str:
+    return re.sub(r"ه\b", "ة", phrase)
+
+
 def intent(phrase: str) -> str:
     return _REQUEST_PREFIX.sub("", phrase).strip() or phrase
 

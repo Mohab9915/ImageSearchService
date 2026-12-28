@@ -90,15 +90,17 @@ def _title_matches(
     if not tenant.laravel_base_url:
         return []
     client = CatalogClient(tenant.laravel_base_url, tenant.laravel_token, tenant.ai_tenant_id)
-    jobs = {
-        language: _catalogue_requests.submit(
-            client.search_products, phrase, limit=min(100, max(12, limit * 2)), locale=language,
-        )
+    spellings = dict.fromkeys((phrase, text_query.with_taa(phrase), re.sub(r"ة\b", "ه", phrase)))
+    jobs = [
+        (language, _catalogue_requests.submit(
+            client.search_products, spelling, limit=min(100, max(12, limit * 2)), locale=language,
+        ))
+        for spelling in spellings
         for language in dict.fromkeys((locale, "ar", "en")) if language
-    }
+    ]
     build = _candidate_payload if requirements else product_payload
     payloads = []
-    for language, job in jobs.items():
+    for language, job in jobs:
         try:
             payloads.extend(
                 build(product, tenant, locale=language)
@@ -311,11 +313,14 @@ def search(
         return None, []
 
     base = qdrant.base_collection_name(ai_tenant_id)
+    phrase = text_query.clean(phrase)
     if not text_query.words(phrase):
         return (base if tenant else None), []
     intent = text_query.intent(phrase)
-    alias = text_query.catalogue_alias(intent)
     requirements = text_requirements.parse(intent)
+    if not requirements and (requirements := text_requirements.parse(text_query.with_taa(intent))):
+        intent = text_query.with_taa(intent)
+    alias = text_query.catalogue_alias(intent)
 
     title_first = not requirements or (requirements.type_only and alias == intent)
     if tenant is not None:
