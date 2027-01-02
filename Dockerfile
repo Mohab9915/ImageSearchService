@@ -40,6 +40,9 @@ ENV HF_HUB_OFFLINE=1
 
 COPY --chown=app:app . .
 
+# One tokenizer serves both text models; stop the build if they ever differ.
+RUN python tools/check_shared_tokenizer.py
+
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \

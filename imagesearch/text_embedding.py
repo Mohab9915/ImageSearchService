@@ -10,6 +10,7 @@ from imagesearch.config import (
 
 _model_and_tokenizer = None
 _ranker_and_tokenizer = None
+_tokenizer = None
 _load_lock = Lock()
 _inference_lock = Lock()
 logger = logging.getLogger(__name__)
@@ -26,13 +27,29 @@ def warmup_model() -> None:
         logger.error("Text model warmup failed (%s)", type(error).__name__)
 
 
+def _shared_tokenizer():
+    """The one tokenizer both text models use. Call with `_load_lock` held.
+
+    Both checkpoints ship the same 250,000-word XLM-R vocabulary and, once
+    loaded, tokenize identically. Each copy holds about 350MB per process, so
+    the second one is pure waste. `tools/check_shared_tokenizer.py` runs in
+    the image build and fails it if the two ever stop matching.
+    """
+    global _tokenizer
+    if _tokenizer is None:
+        from transformers import AutoTokenizer
+
+        _tokenizer = AutoTokenizer.from_pretrained(TEXT_MODEL, revision=TEXT_MODEL_REVISION)
+    return _tokenizer
+
+
 def get_model():
     global _model_and_tokenizer
     with _load_lock:
         if _model_and_tokenizer is None:
-            from transformers import AutoModel, AutoTokenizer
+            from transformers import AutoModel
 
-            tokenizer = AutoTokenizer.from_pretrained(TEXT_MODEL, revision=TEXT_MODEL_REVISION)
+            tokenizer = _shared_tokenizer()
             model = AutoModel.from_pretrained(
                 TEXT_MODEL, revision=TEXT_MODEL_REVISION, use_safetensors=True,
             ).eval()
@@ -46,9 +63,9 @@ def get_ranker():
     global _ranker_and_tokenizer
     with _load_lock:
         if _ranker_and_tokenizer is None:
-            from transformers import AutoModelForSequenceClassification, AutoTokenizer
+            from transformers import AutoModelForSequenceClassification
 
-            tokenizer = AutoTokenizer.from_pretrained(TEXT_RERANK_MODEL, revision=TEXT_RERANK_REVISION)
+            tokenizer = _shared_tokenizer()
             model = AutoModelForSequenceClassification.from_pretrained(
                 TEXT_RERANK_MODEL, revision=TEXT_RERANK_REVISION, use_safetensors=True,
             ).eval()
