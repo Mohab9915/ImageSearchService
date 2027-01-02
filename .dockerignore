@@ -4,5 +4,6 @@ __pycache__/
 .venv/
 venv/
 .env
-tools/
+tools/*
+!tools/check_shared_tokenizer.py
 README.md
